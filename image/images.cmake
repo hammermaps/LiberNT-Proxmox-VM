@@ -182,6 +182,30 @@ if(DEFINED EFI_PLATFORM_ID)
     list(APPEND ISO_BOOT_OPTIONS ${ISO_BOOT_EFI_OPTIONS})
 endif()
 
+set(_bootcd_name "LiberNT.iso")
+if(ROSCONFIG_PROFILE STREQUAL "proxmox-amd64")
+    set(_bootcd_name "LiberNT-Proxmox-amd64.iso")
+    set(_proxmox_build_type "Release")
+elseif(ROSCONFIG_PROFILE STREQUAL "proxmox-amd64-debug")
+    set(_bootcd_name "LiberNT-Proxmox-amd64-debug.iso")
+    set(_proxmox_build_type "Debug")
+endif()
+set(_bootcd_path "${REACTOS_BINARY_DIR}/${_bootcd_name}")
+
+if(DEFINED _proxmox_build_type)
+    if(NOT CMAKE_BUILD_TYPE STREQUAL _proxmox_build_type)
+        message(FATAL_ERROR "${ROSCONFIG_PROFILE} requires -DCMAKE_BUILD_TYPE=${_proxmox_build_type}")
+    endif()
+    set(_proxmox_manifest_command
+        COMMAND ${CMAKE_COMMAND}
+            "-DISO=${_bootcd_path}"
+            "-DSOURCE_DIR=${REACTOS_SOURCE_DIR}"
+            "-DPROFILE=${ROSCONFIG_PROFILE}"
+            "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
+            "-DCOMPILER=${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}"
+            -P "${REACTOS_SOURCE_DIR}/sdk/cmake/proxmox_manifest.cmake")
+endif()
+
 set(BOOTCD_HYBRID_DEPENDS)
 set(BOOTCD_HYBRID_COMMAND)
 if(DEFINED EFI_PLATFORM_ID)
@@ -189,7 +213,7 @@ if(DEFINED EFI_PLATFORM_ID)
     string(SUBSTRING "${_bootcd_disk}" 0 8 _bootcd_signature)
     set(BOOTCD_HYBRID_DEPENDS native-mkdiskimg)
     set(BOOTCD_HYBRID_COMMAND
-        COMMAND native-mkdiskimg -cd ${REACTOS_BINARY_DIR}/LiberNT.iso -signature ${_bootcd_signature} -diskid ${_bootcd_disk})
+        COMMAND native-mkdiskimg -cd "${_bootcd_path}" -signature ${_bootcd_signature} -diskid ${_bootcd_disk})
 endif()
 
 
@@ -366,15 +390,16 @@ endif()
 add_custom_target(liberntiso ALL
     COMMAND ${_bootcd_list_command}
     ${_bootcd_wim_command}
-    COMMAND native-mkisofs -quiet -o ${REACTOS_BINARY_DIR}/LiberNT.iso
+    COMMAND native-mkisofs -quiet -o "${_bootcd_path}"
         ${ISO_COMMON_OPTIONS} ${ISO_BOOT_OPTIONS} ${ISO_BOOT_FILES_OPTIONS} ${ISO_LAYOUT_OPTIONS}
         -path-list ${CMAKE_CURRENT_BINARY_DIR}/bootcd.effective.lst
     ${BOOTCD_HYBRID_COMMAND}
+    ${_proxmox_manifest_command}
     DEPENDS ${BOOTCD_HYBRID_DEPENDS} native-mkisofs ${_bootcd_wim_depends} ${_livecd_overlay_deps}
     VERBATIM)
 string(ASCII 27 _escape)
 add_custom_target(bootcd
-    COMMAND ${CMAKE_COMMAND} -E echo "${_escape}[33mWarning bootcd is deprecated as ninja liberntiso now builds LiberNT.iso${_escape}[0m"
+    COMMAND ${CMAKE_COMMAND} -E echo "${_escape}[33mWarning bootcd is deprecated as ninja liberntiso now builds ${_bootcd_name}${_escape}[0m"
     VERBATIM)
 add_dependencies(bootcd liberntiso)
 if(_bootcd_wim_command)

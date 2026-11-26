@@ -52,7 +52,7 @@ trap 'rm -f -- "$vars"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 cp -- "$ovmf_vars" "$vars"
-log="$(dirname -- "$iso")/proxmox-boot.log"
+log=${PROXMOX_BOOT_LOG:-"$(dirname -- "$iso")/proxmox-boot.log"}
 : > "$log"
 
 result=0

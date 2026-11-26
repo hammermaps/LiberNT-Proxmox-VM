@@ -1,0 +1,75 @@
+;
+; PROJECT:     LiberNT VirtIO SCSI miniport
+; LICENSE:     BSD-3-Clause (https://spdx.org/licenses/BSD-3-Clause)
+; PURPOSE:     Installs the StorPort VirtIO SCSI miniport
+; COPYRIGHT:   Copyright 2026 LiberNT contributors
+;
+
+[Version]
+Signature  = "$Windows NT$"
+Class      = SCSIAdapter
+ClassGuid  = {4D36E97B-E325-11CE-BFC1-08002BE10318}
+Provider   = %LiberNT%
+DriverVer  = 11/26/2026,10.0.0.1
+
+[SourceDisksNames]
+1 = %DiskDesc%,,,
+
+[SourceDisksFiles]
+vioscsi.sys = 1
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[Manufacturer]
+%LiberNT% = VioScsi,NTamd64
+
+[VioScsi.NTamd64]
+%VioScsi.DeviceDesc% = VioScsi_Install, PCI\VEN_1AF4&DEV_1004
+%VioScsi.DeviceDesc% = VioScsi_Install, PCI\VEN_1AF4&DEV_1048
+
+[ControlFlags]
+ExcludeFromSelect = *
+
+[VioScsi_Install]
+CopyFiles = VioScsi_CopyFiles
+
+[VioScsi_Install.HW]
+AddReg = VioScsi_Hardware_AddReg
+
+[VioScsi_Hardware_AddReg]
+HKR, "Interrupt Management",, 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties",, 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", "MSISupported", 0x00010001, 1
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", "MessageNumberLimit", 0x00010001, 4
+
+[VioScsi_Install.Services]
+AddService = vioscsi, 0x00000002, VioScsi_Service_Inst, Miniport_EventLog_Inst
+
+[VioScsi_Service_Inst]
+DisplayName    = %VioScsi.DeviceDesc%
+ServiceType    = 1
+StartType      = 0
+ErrorControl   = 3
+ServiceBinary  = %12%\vioscsi.sys
+LoadOrderGroup = SCSI Miniport
+AddReg         = VioScsi_Service_AddReg
+
+[VioScsi_CopyFiles]
+vioscsi.sys,,,1
+
+[VioScsi_Service_AddReg]
+HKR, "Parameters\PnpInterface", "5", 0x00010001, 1
+HKR, "Parameters", "BusType", 0x00010001, 0x0000000A
+
+[Miniport_EventLog_Inst]
+AddReg = Miniport_EventLog_AddReg
+
+[Miniport_EventLog_AddReg]
+HKR,,EventMessageFile,0x00020000,"%%SystemRoot%%\System32\IoLogMsg.dll"
+HKR,,TypesSupported,0x00010001,7
+
+[Strings]
+LiberNT = "LiberNT"
+DiskDesc = "LiberNT VirtIO SCSI Driver Disk"
+VioScsi.DeviceDesc = "VirtIO SCSI Controller"
