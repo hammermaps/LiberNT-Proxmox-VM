@@ -1006,8 +1006,6 @@ FUNC KiInterruptDispatch
     call KeReleaseSpinLockFromDpcLevel
 
     cli
-    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
-    mov cr8, rax
 
     mov rax, [rbx + KINTERRUPT_InterruptListEntry]
     cmp rax, rsi
@@ -1040,6 +1038,8 @@ KiInterruptDispatchEoiCheckX2Apic:
 KiInterruptDispatchEoiMmio:
     mov dword ptr [APIC_EOI], 0
 KiInterruptDispatchEoiDone:
+    movzx rax, byte ptr [rbp + KTRAP_FRAME_PreviousIrql]
+    mov cr8, rax
     ExitTrap (TF_SAVE_ALL)
 ENDFUNC
 

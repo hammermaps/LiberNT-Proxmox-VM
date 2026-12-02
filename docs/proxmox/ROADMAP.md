@@ -14,12 +14,13 @@ Status: source inventory and generic QEMU boot verified.
 
 ## Milestone 1: guest boot and storage/network baseline
 
-Status: storage install and boot pass in QEMU TCG; hardware validation remains.
+Status: storage install passes in QEMU TCG. The installed system passes boot and a bounded I/O check in QEMU KVM.
 
 - Proxmox Debug and Release amd64 ISOs build with Clang 24.0.0. The Release artifact contains `vioscsi.sys` and `vioscsi.inf`; current hashes are in `TEST_REPORT.md`.
 - The current Release ISO reached the live desktop in QEMU TCG. Setup enumerated a modern 32 GiB VirtIO SCSI disk as SAS/GPT.
 - The current Release artifact installed and booted twice from VirtIO SCSI. A 4.4 MB file passed repeated guest write/copy/byte-compare checks and remained identical after a warm reboot; QEMU reported no failed I/O or flush operations.
-- Investigate the separate Release boot stall under KVM before installation testing there. Test a dedicated Proxmox VM and verify VirtIO NIC DHCP, DNS and sustained TCP transfer; retain SATA/AHCI and E1000 fallback paths.
+- The amd64 interrupt dispatcher now issues APIC EOI before restoring CR8. The installed VirtIO SCSI system reached the desktop and passed a guest copy and byte comparison in QEMU KVM.
+- Test a fresh installation under KVM and on a dedicated Proxmox VM. Verify VirtIO NIC DHCP, DNS and sustained TCP transfer. Retain the SATA/AHCI and E1000 fallback paths.
 
 ## Milestone 2: QEMU Guest Agent
 
