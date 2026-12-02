@@ -13,6 +13,7 @@ list(APPEND SOURCE
     LocalizedName.cpp
     SHAssocEnumHandlers.cpp
     SHGetDriveMedia.cpp
+    StockIconResources.c
     CFSFolder.cpp
     CheckEscapes.cpp
     CIDLData.cpp
@@ -28,6 +29,7 @@ list(APPEND SOURCE
     ExtractIconEx.cpp
     FileTypeName.cpp
     FindExecutable.cpp
+    FolderReuseObserver.c
     GetDisplayNameOf.cpp
     GUIDFromString.cpp
     IconPositions.cpp
@@ -72,6 +74,7 @@ list(APPEND SOURCE
     ShellExecuteEx.cpp
     ShellExecuteSlash.cpp
     ShellExecuteLink.cpp
+    ShellExecuteUrlExe.cpp
     #ShellExecuteW.cpp # Broke on Windows
     ShellHook.cpp
     ShellInfo.cpp
@@ -90,6 +93,7 @@ list(APPEND SOURCE
     shelltest.cpp)
 
 list(APPEND PCH_SKIP_SOURCE
+    LargeFileSize.c
     ModernShell.c
     StartMenuPin.c
     Win81Ordinals.c

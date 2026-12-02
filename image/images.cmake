@@ -278,7 +278,7 @@ endfunction()
 
 
 function(image_list_command _image _var)
-    set(${_var} ${CMAKE_COMMAND} -DMODE=list
+    set(_command ${CMAKE_COMMAND} -DMODE=list
         -DBASE=${CMAKE_CURRENT_BINARY_DIR}/${_image}.$<CONFIG>.lst
         -DOPTIONAL=${CMAKE_CURRENT_BINARY_DIR}/${_image}.optional.$<CONFIG>.lst
         -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/${_image}.effective.lst
@@ -287,7 +287,13 @@ function(image_list_command _image _var)
         "-DINVENTORY_HEADER=LiberNT ${KERNEL_VERSION} ${KERNEL_VERSION_BUILD}-${REVISION}"
         -DINVENTORY_BUILD=${LIBERNT_BUILD_NUMBER}
         -DINVENTORY_IMAGE=${_image}
-        -P ${REACTOS_SOURCE_DIR}/sdk/cmake/optional_files.cmake PARENT_SCOPE)
+        -P ${REACTOS_SOURCE_DIR}/sdk/cmake/optional_files.cmake)
+    if(LIBERNT_CODESIGN_CERT AND LIBERNT_CODESIGN_KEY)
+        list(APPEND _command COMMAND ${CODESIGN_PYTHON_EXECUTABLE} ${REACTOS_SOURCE_DIR}/sdk/tools/codesign_image.py
+            --osslsigncode ${OSSLSIGNCODE_PROGRAM} --cert ${LIBERNT_CODESIGN_CERT} --key ${LIBERNT_CODESIGN_KEY}
+            --root ${REACTOS_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}/${_image}.effective.lst)
+    endif()
+    set(${_var} ${_command} PARENT_SCOPE)
 endfunction()
 
 ## LiveImage -- Constitutes a small RAMDISK ISO, and is also merged with the BootCD
@@ -490,60 +496,6 @@ if(PREINSTALL_EXTRA_FILE_LIST)
     list(APPEND _preinstall_overlay_deps "${_preinstall_extra_file_list}")
 endif()
 
-cmake_dependent_option(PREINSTALL_WINE_GECKO
-                       "Preinstall the Wine Gecko engine that mshtml uses in the preinstalled disk image" OFF
-                       "ENABLE_ROSTESTS" OFF)
-if(PREINSTALL_WINE_GECKO)
-    set(_wine_gecko_version 2.47.4)
-    set(_wine_gecko_packages)
-    if(ARCH STREQUAL "amd64")
-        list(APPEND _wine_gecko_packages
-            x86_64 reactos/system32 fd88fc7e537d058d7a8abf0c1ebc90c574892a466de86706a26d254710a82814)
-    endif()
-    if(ARCH STREQUAL "i386")
-        list(APPEND _wine_gecko_packages
-            x86 reactos/system32 2cfc8d5c948602e21eff8a78613e1826f2d033df9672cace87fed56e8310afb6)
-    elseif(ENABLE_WOW64)
-        list(APPEND _wine_gecko_packages
-            x86 reactos/SysWOW64 2cfc8d5c948602e21eff8a78613e1826f2d033df9672cace87fed56e8310afb6)
-    endif()
-    set(_wine_gecko_dir "${REACTOS_BINARY_DIR}/wine-gecko")
-    while(_wine_gecko_packages)
-        list(POP_FRONT _wine_gecko_packages _wine_gecko_arch _wine_gecko_destination _wine_gecko_sha256)
-        set(_wine_gecko_name "wine-gecko-${_wine_gecko_version}-${_wine_gecko_arch}")
-        set(_wine_gecko_archive "${_wine_gecko_dir}/${_wine_gecko_name}.tar.xz")
-        set(_wine_gecko_stamp "${_wine_gecko_dir}/${_wine_gecko_name}.extracted")
-        file(DOWNLOAD "https://dl.winehq.org/wine/wine-gecko/${_wine_gecko_version}/${_wine_gecko_name}.tar.xz"
-             "${_wine_gecko_archive}" EXPECTED_HASH SHA256=${_wine_gecko_sha256} STATUS _wine_gecko_status)
-        list(GET _wine_gecko_status 0 _wine_gecko_result)
-        if(NOT _wine_gecko_result EQUAL 0)
-            message(FATAL_ERROR "Downloading ${_wine_gecko_name}.tar.xz failed: ${_wine_gecko_status}. "
-                                "Set PREINSTALL_WINE_GECKO=OFF to build the image without Wine Gecko.")
-        endif()
-        set(_wine_gecko_extracted)
-        if(EXISTS "${_wine_gecko_stamp}")
-            file(READ "${_wine_gecko_stamp}" _wine_gecko_extracted)
-        endif()
-        if(NOT _wine_gecko_extracted STREQUAL _wine_gecko_sha256)
-            file(REMOVE_RECURSE "${_wine_gecko_dir}/${_wine_gecko_name}" "${_wine_gecko_stamp}")
-            execute_process(COMMAND ${CMAKE_COMMAND} -E tar xf "${_wine_gecko_archive}"
-                            WORKING_DIRECTORY "${_wine_gecko_dir}" RESULT_VARIABLE _wine_gecko_result)
-            if(NOT _wine_gecko_result EQUAL 0)
-                message(FATAL_ERROR "Extracting ${_wine_gecko_name}.tar.xz failed: ${_wine_gecko_result}")
-            endif()
-            file(WRITE "${_wine_gecko_stamp}" "${_wine_gecko_sha256}")
-        endif()
-        file(GLOB_RECURSE _wine_gecko_files RELATIVE "${_wine_gecko_dir}/${_wine_gecko_name}"
-             "${_wine_gecko_dir}/${_wine_gecko_name}/*")
-        foreach(_wine_gecko_file IN LISTS _wine_gecko_files)
-            set(_wine_gecko_source "${_wine_gecko_dir}/${_wine_gecko_name}/${_wine_gecko_file}")
-            set_property(GLOBAL APPEND PROPERTY PREINSTALL_OVERLAY_FILE_LIST
-                "${_wine_gecko_destination}/gecko/${_wine_gecko_version}/wine_gecko/${_wine_gecko_file}=${_wine_gecko_source}")
-            list(APPEND _preinstall_overlay_deps "${_wine_gecko_source}")
-        endforeach()
-    endwhile()
-endif()
-
 option(PREINSTALL_WINE_MONO
        "Preinstall the Wine Mono runtime that mscoree uses in the preinstalled disk image" OFF)
 if(PREINSTALL_WINE_MONO)
@@ -683,6 +635,21 @@ if(NOT SPACEMIT_K1_SUPPORT AND NOT STARFIVE_JH7110_SUPPORT AND NOT BOOTLOADER_OF
     file(GLOB _preinstall_rpi_firmware ${REACTOS_SOURCE_DIR}/media/boot/rpi/*)
     file(GLOB _preinstall_rpi_overlays ${REACTOS_SOURCE_DIR}/media/boot/rpi/overlays/*)
 endif()
+# The 32-bit Raspberry Pi 3 image boots through U-Boot instead of the 64-bit UEFI.
+if(_preinstall_rpi_firmware AND ARCH STREQUAL "arm" AND RPI3_SUPPORT)
+    set(_rpi_arm_dir ${REACTOS_SOURCE_DIR}/media/boot/rpi-arm)
+    file(READ ${REACTOS_SOURCE_DIR}/media/boot/rpi/config.txt _rpi_config)
+    file(READ ${_rpi_arm_dir}/config-arm.txt _rpi_config_arm)
+    string(REGEX REPLACE "(\\[pi3\\]\n[^\\[]*)armstub=RPI3_EFI\\.fd\n" "\\1" _rpi_config_32 "${_rpi_config}")
+    if(_rpi_config_32 STREQUAL _rpi_config)
+        message(FATAL_ERROR "media/boot/rpi/config.txt: no armstub line in the [pi3] section to drop for the 32-bit image")
+    endif()
+    file(WRITE ${CMAKE_BINARY_DIR}/rpi-arm/config.txt "${_rpi_config_32}${_rpi_config_arm}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        ${REACTOS_SOURCE_DIR}/media/boot/rpi/config.txt ${_rpi_arm_dir}/config-arm.txt)
+    list(REMOVE_ITEM _preinstall_rpi_firmware ${REACTOS_SOURCE_DIR}/media/boot/rpi/config.txt)
+    list(APPEND _preinstall_rpi_firmware ${CMAKE_BINARY_DIR}/rpi-arm/config.txt ${_rpi_arm_dir}/uboot-rpi3-32.bin)
+endif()
 foreach(_rpi_firmware_file ${_preinstall_rpi_firmware})
     if(NOT IS_DIRECTORY ${_rpi_firmware_file})
         get_filename_component(_rpi_firmware_name ${_rpi_firmware_file} NAME)
@@ -702,6 +669,7 @@ if(_preinstall_rpi_overlays)
     endforeach()
 endif()
 set(_preinstall_partition_deps native-fatten native-ntfsimg
+    ${REACTOS_SOURCE_DIR}/image/data/filesecurity.txt ${REACTOS_SOURCE_DIR}/image/data/componentfiles.txt
     ${_preinstall_overlay_deps} ${ARM64_BOOT_FILE_DEPS})
 set(_liberntimg_mbr_args)
 set(_liberntimg_deps native-mkdiskimg)
@@ -1048,6 +1016,11 @@ if(DEFINED EFI_PLATFORM_ID)
         add_cd_file(TARGET bootloader${_uefi_media_store}bcd
                     FILE ${REACTOS_BINARY_DIR}/bootloader/image/${_uefi_media_store}/BCD
                     DESTINATION loader NO_CAB NAME_ON_CD media.bcd FOR bootcd)
+        # A USB drive holding a file copy of this medium starts efi/boot with no access to efisys.bin.
+        add_cd_file(TARGET bootloader${_uefi_media_store}bcd
+                    FILE ${REACTOS_BINARY_DIR}/bootloader/image/${_uefi_media_store}/BCD
+                    DESTINATION efi/LiberNT/Boot NO_CAB NAME_ON_CD BCD FOR bootcd)
+        add_cd_file(TARGET winload DESTINATION efi/LiberNT/Boot NO_CAB NAME_ON_CD winload.efi FOR bootcd)
     endif()
     if(BOOTLOADER_UEFI AND (ARCH STREQUAL "i386" OR ARCH STREQUAL "amd64") AND NOT MSVC)
         add_cd_file(TARGET bootmgrbios FILE ${REACTOS_BINARY_DIR}/bootloader/bootmgr DESTINATION root NO_CAB FOR bootcd)

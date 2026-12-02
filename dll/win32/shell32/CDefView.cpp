@@ -998,31 +998,9 @@ void CDefView::RefreshExplorerContentAppearance()
 
 COLORREF CDefView::ComputerViewBackgroundColor() const
 {
-    COLORREF color = GetViewColor(m_viewinfo_data.clrTextBack, COLOR_WINDOW);
     if (m_ExplorerMaterialActive)
         return m_ExplorerMaterialBack;
-    if (!IsComputerTileView())
-        return color;
-
-    HIGHCONTRASTW highContrast = { sizeof(highContrast) };
-    if (SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(highContrast), &highContrast, 0) &&
-        (highContrast.dwFlags & HCF_HIGHCONTRASTON))
-    {
-        return color;
-    }
-
-    const INT brightness = GetRValue(color) + GetGValue(color) + GetBValue(color);
-    if (brightness < 128 * 3)
-    {
-        COLORREF workspace = GetSysColor(COLOR_APPWORKSPACE);
-        const INT workspaceBrightness = GetRValue(workspace) + GetGValue(workspace) + GetBValue(workspace);
-        if (workspaceBrightness < brightness)
-            return workspace;
-
-        return RGB(max(0, GetRValue(color) - 8), max(0, GetGValue(color) - 8), max(0, GetBValue(color) - 8));
-    }
-
-    return color;
+    return GetViewColor(m_viewinfo_data.clrTextBack, COLOR_WINDOW);
 }
 
 COLORREF CDefView::ExplorerContentTextColor() const
@@ -1614,8 +1592,8 @@ BOOL CDefView::CreateList()
 
     if (m_FolderSettings.fFlags & FWF_DESKTOP)
     {
-        m_FolderSettings.fFlags |= FWF_NOCLIENTEDGE | FWF_NOSCROLL;
-        dwStyle |= LVS_ALIGNLEFT;
+        m_FolderSettings.fFlags |= FWF_NOCLIENTEDGE;
+        dwStyle |= LVS_ALIGNLEFT | LVS_NOSCROLL;
         // LVS_EX_REGIONAL?
     }
     else
@@ -1664,6 +1642,9 @@ BOOL CDefView::CreateList()
 
     if (m_FolderSettings.fFlags & FWF_NOCOLUMNHEADER)
         dwStyle |= LVS_NOCOLUMNHEADER;
+
+    if (m_FolderSettings.fFlags & FWF_NOSCROLL)
+        dwStyle |= LVS_NOSCROLL;
 
 #if 0
     // FIXME: Because this is a negative, everyone gets the new flag by default unless they
@@ -4900,7 +4881,10 @@ HRESULT WINAPI CDefView::SelectItem(PCUITEMID_CHILD pidl, UINT uFlags)
         m_ListView.EnsureVisible(i, FALSE);
 
     if((uFlags & SVSI_EDIT) == SVSI_EDIT)
+    {
+        m_ListView.SetFocus();
         m_ListView.EditLabel(i);
+    }
 
     return S_OK;
 }
@@ -5029,7 +5013,7 @@ HRESULT STDMETHODCALLTYPE CDefView::SetCurrentViewMode(UINT ViewMode)
     {
         if (wasComputerTileView && (m_FolderSettings.fFlags & FWF_AUTOARRANGE))
             m_ListView.ModifyStyle(0, LVS_AUTOARRANGE);
-        CallListViewProc(m_ListView, LVM_SETICONSPACING, 0, MAKELPARAM(-1, -1));
+        CallListViewProc(m_ListView, LVM_SETICONSPACING, 0, -1);
         if (GetAutoArrange() == S_OK)
             CallListViewProc(m_ListView, LVM_ARRANGE, LVA_DEFAULT, 0);
         m_ListView.InvalidateRect(NULL, TRUE);
@@ -5243,7 +5227,10 @@ HRESULT STDMETHODCALLTYPE CDefView::SelectItem(int iItem, DWORD dwFlags)
     m_ListView.SetItemState(iItem, lvItem.state, lvItem.stateMask);
 
     if ((dwFlags & SVSI_EDIT) == SVSI_EDIT)
+    {
+        m_ListView.SetFocus();
         m_ListView.EditLabel(iItem);
+    }
 
     return S_OK;
 }
@@ -5578,6 +5565,7 @@ HRESULT STDMETHODCALLTYPE CDefView::DoRename()
         lvIndex = m_ListView.GetNextItem(-1, LVNI_SELECTED);
     if (lvIndex == -1 || !(GetItemAttributes(lvIndex, SFGAO_CANRENAME) & SFGAO_CANRENAME))
         return E_FAIL;
+    m_ListView.SetFocus();
     return m_ListView.EditLabel(lvIndex) ? S_OK : E_FAIL;
 }
 
@@ -5713,7 +5701,13 @@ HRESULT CDefView::SelectAndPositionItem(int Idx, UINT fSVSI, POINT *ppt)
     if (Idx == -1)
         return fSVSI == SVSI_DESELECTOTHERS ? SelectItem(-2, fSVSI) : E_INVALIDARG;
     if (ppt)
+    {
+        DWORD ExStyle = m_ListView.SetExtendedListViewStyle(0, LVS_EX_SNAPTOGRID);
+
         m_ListView.SetItemPosition(Idx, ppt);
+        if (ExStyle & LVS_EX_SNAPTOGRID)
+            m_ListView.SetExtendedListViewStyle(LVS_EX_SNAPTOGRID, LVS_EX_SNAPTOGRID);
+    }
     return SelectItem(Idx, fSVSI); // After SetItemPosition for SVSI_ENSUREVISIBLE
 }
 

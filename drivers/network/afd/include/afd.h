@@ -24,6 +24,7 @@
 #include <afd/shared.h>
 #include <pseh/pseh2.h>
 
+#include <libernt/drivers/qosmark.h>
 #include "tdi_proto.h"
 #include "tdiconn.h"
 #include "debug.h"
@@ -269,6 +270,11 @@ typedef struct _AFD_FCB {
     USHORT DisconnectFlags;
     BOOLEAN DisconnectPending;
     LARGE_INTEGER DisconnectTimeout;
+    KTIMER DisconnectTimer;
+    KDPC DisconnectDpc;
+    PIO_WORKITEM DisconnectWorkItem;
+    LONG DisconnectWorkerActive;
+    KEVENT DisconnectWorkerDone;
     PTRANSPORT_ADDRESS LocalAddress, RemoteAddress;
     ULONG ConnectedSourceAddress;
     USHORT ConnectedSource6[8];
@@ -310,6 +316,9 @@ typedef struct _AFD_FCB {
     LIST_ENTRY DatagramList;
     LIST_ENTRY PendingConnections;
     LIST_ENTRY AddressListChangeEntry;
+    ULONG QosDscp;
+    PIRP SuperAcceptIrp;
+    PFILE_OBJECT SuperAcceptListener;
 } AFD_FCB, *PAFD_FCB;
 
 /* bind.c */
@@ -374,6 +383,12 @@ BOOLEAN
 AfdTryApplyPendingReceiveWindow(PAFD_FCB FCB);
 
 NTSTATUS
+AfdApplyQosMarking(PAFD_FCB FCB);
+
+NTSTATUS NTAPI
+AfdSetQosDscp(PDEVICE_OBJECT DeviceObject, PIRP Irp, PIO_STACK_LOCATION IrpSp);
+
+NTSTATUS
 AfdRearmDatagram(PAFD_FCB FCB);
 
 NTSTATUS NTAPI
@@ -388,6 +403,7 @@ AfdGetPeerName( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 NTSTATUS AfdSuperAccept( PDEVICE_OBJECT DeviceObject, PIRP Irp,
                          PIO_STACK_LOCATION IrpSp );
 VOID AfdSuperAcceptRelease( PIRP Irp );
+VOID AfdCancelSuperAcceptFor( PFILE_OBJECT AcceptFileObject );
 VOID AfdCompleteAcceptData( PIRP Irp, NTSTATUS Status, ULONG_PTR Information );
 NTSTATUS AfdWaitForListen( PDEVICE_OBJECT DeviceObject, PIRP Irp,
 			   PIO_STACK_LOCATION IrpSp );
@@ -472,6 +488,7 @@ BOOLEAN SignalSocket(PAFD_ACTIVE_POLL Poll OPTIONAL, PIRP _Irp OPTIONAL, PAFD_PO
 
 /* write.c */
 
+VOID AfdFailSendQueue(PAFD_FCB FCB, NTSTATUS Status);
 NTSTATUS NTAPI
 AfdConnectedSocketWriteData(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 			    PIO_STACK_LOCATION IrpSp, BOOLEAN Short);

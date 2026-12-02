@@ -265,6 +265,7 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntos/kd64/kddump.c
     ${REACTOS_SOURCE_DIR}/ntos/kd64/kdfile.c
     ${REACTOS_SOURCE_DIR}/ntos/kd64/kdlog.c
+    ${REACTOS_SOURCE_DIR}/ntos/kd64/kdlink.c
     ${REACTOS_SOURCE_DIR}/ntos/ke/passint.c
     ${REACTOS_SOURCE_DIR}/ntos/ke/procgrp.c
     ${REACTOS_SOURCE_DIR}/ntos/ke/smpdbg.c
@@ -360,7 +361,6 @@ list(APPEND SOURCE
     ${REACTOS_SOURCE_DIR}/ntos/ps/psuserprocess.c
     ${REACTOS_SOURCE_DIR}/ntos/ps/psw32callout.c
     ${REACTOS_SOURCE_DIR}/ntos/rtl/avltree.c
-    ${REACTOS_SOURCE_DIR}/ntos/rtl/rbtree.c
     ${REACTOS_SOURCE_DIR}/ntos/rtl/guid.c
     ${REACTOS_SOURCE_DIR}/ntos/rtl/rtlsupp.c
     ${REACTOS_SOURCE_DIR}/ntos/rtl/locale.c

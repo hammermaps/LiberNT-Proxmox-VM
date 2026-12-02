@@ -32,6 +32,7 @@ static LIST_ENTRY AfdAddressListChangeSockets;
 static FAST_MUTEX AfdAddressListChangeLock;
 static UNICODE_STRING AfdTdiClientName = RTL_CONSTANT_STRING(L"AFD");
 static HANDLE AfdTdiBindingHandle;
+static KDEFERRED_ROUTINE AfdDisconnectTimeoutDpc;
 
 void OskitDumpBuffer( PCHAR Data, UINT Len ) {
     unsigned int i;
@@ -430,6 +431,7 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
     RtlZeroMemory( FCB, sizeof( *FCB ) );
 
     FCB->Flags = ConnectInfo ? ConnectInfo->EndpointFlags : 0;
+    FCB->QosDscp = QOS_MARK_UNMARKED;
     FCB->GroupID = ConnectInfo ? ConnectInfo->GroupID : 0;
     FCB->GroupType = 0; /* FIXME */
     FCB->SharedData.State = SOCKET_STATE_CREATED;
@@ -453,7 +455,22 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         }
     }
 
+    FCB->DisconnectWorkItem = IoAllocateWorkItem(DeviceObject);
+    if (!FCB->DisconnectWorkItem)
+    {
+        if (FCB->ReceiveWorkItem)
+            IoFreeWorkItem(FCB->ReceiveWorkItem);
+        ExFreePoolWithTag(FCB, TAG_AFD_FCB);
+        Irp->IoStatus.Status = STATUS_NO_MEMORY;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_NO_MEMORY;
+    }
+
     KeInitializeMutex( &FCB->Mutex, 0 );
+    KeInitializeTimer( &FCB->DisconnectTimer );
+    KeInitializeDpc( &FCB->DisconnectDpc, AfdDisconnectTimeoutDpc, FCB );
+    KeInitializeEvent( &FCB->DisconnectWorkerDone, NotificationEvent, TRUE );
+    FCB->DisconnectWorkerActive = 0;
 
     for( i = 0; i < MAX_FUNCTIONS; i++ ) {
         InitializeListHead( &FCB->PendingIrpList[i] );
@@ -477,6 +494,7 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         if( !FCB->TdiDeviceName.Buffer ) {
             if (FCB->ReceiveWorkItem)
                 IoFreeWorkItem(FCB->ReceiveWorkItem);
+            IoFreeWorkItem(FCB->DisconnectWorkItem);
             ExFreePoolWithTag(FCB, TAG_AFD_FCB);
             AFD_DbgPrint(MID_TRACE,("Could not copy target string\n"));
             Irp->IoStatus.Status = STATUS_NO_MEMORY;
@@ -513,6 +531,7 @@ AfdCreateSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
         }
         if (FCB->ReceiveWorkItem)
             IoFreeWorkItem(FCB->ReceiveWorkItem);
+        IoFreeWorkItem(FCB->DisconnectWorkItem);
         ExFreePoolWithTag(FCB, TAG_AFD_FCB);
         FileObject->FsContext = NULL;
     }
@@ -687,6 +706,8 @@ AfdCleanupSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     SocketStateUnlock( FCB );
 
+    AfdCancelSuperAcceptFor( FileObject );
+
     if (!ConnectedStream)
         AfdRundownTdi(FCB, FileObject);
 
@@ -774,6 +795,12 @@ AfdCloseSocket(PDEVICE_OBJECT DeviceObject, PIRP Irp,
 
     if (FCB->ReceiveWorkItem)
         IoFreeWorkItem(FCB->ReceiveWorkItem);
+
+    KeCancelTimer(&FCB->DisconnectTimer);
+    KeFlushQueuedDpcs();
+    KeWaitForSingleObject(&FCB->DisconnectWorkerDone, Executive, KernelMode, FALSE, NULL);
+    if (FCB->DisconnectWorkItem)
+        IoFreeWorkItem(FCB->DisconnectWorkItem);
 
     ExFreePoolWithTag(FCB, TAG_AFD_FCB);
 
@@ -872,6 +899,8 @@ DoDisconnect(PAFD_FCB FCB)
         return STATUS_PENDING;
     }
 
+    KeCancelTimer(&FCB->DisconnectTimer);
+
     FCB->ConnectCallInfo->UserData = FCB->DisconnectData;
     FCB->ConnectCallInfo->UserDataLength = FCB->DisconnectDataSize;
     FCB->ConnectCallInfo->Options = FCB->DisconnectOptions;
@@ -891,6 +920,65 @@ DoDisconnect(PAFD_FCB FCB)
     }
 
     return Status;
+}
+
+static
+VOID
+NTAPI
+AfdDisconnectTimeoutWorker(PDEVICE_OBJECT DeviceObject,
+                           PVOID Context)
+{
+    PAFD_FCB FCB = Context;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+
+    if (SocketAcquireStateLock(FCB))
+    {
+        if (FCB->DisconnectPending &&
+            FCB->SharedData.State != SOCKET_STATE_CLOSED &&
+            !FCB->DisconnectIrp.InFlightRequest &&
+            (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_SEND]) || FCB->SendIrp.InFlightRequest))
+        {
+            if (FCB->SendIrp.InFlightRequest)
+                IoCancelIrp(FCB->SendIrp.InFlightRequest);
+            if (!FCB->SendIrp.InFlightRequest)
+            {
+                AfdFailSendQueue(FCB, STATUS_TIMEOUT);
+                RetryDisconnectCompletion(FCB);
+            }
+        }
+
+        SocketStateUnlock(FCB);
+    }
+
+    if (InterlockedDecrement(&FCB->DisconnectWorkerActive) == 0)
+        KeSetEvent(&FCB->DisconnectWorkerDone, IO_NO_INCREMENT, FALSE);
+}
+
+static
+VOID
+NTAPI
+AfdDisconnectTimeoutDpc(PKDPC Dpc,
+                        PVOID DeferredContext,
+                        PVOID SystemArgument1,
+                        PVOID SystemArgument2)
+{
+    PAFD_FCB FCB = DeferredContext;
+
+    UNREFERENCED_PARAMETER(Dpc);
+    UNREFERENCED_PARAMETER(SystemArgument1);
+    UNREFERENCED_PARAMETER(SystemArgument2);
+
+    if (InterlockedIncrement(&FCB->DisconnectWorkerActive) == 1)
+    {
+        KeClearEvent(&FCB->DisconnectWorkerDone);
+        IoQueueWorkItem(FCB->DisconnectWorkItem, AfdDisconnectTimeoutWorker,
+                        DelayedWorkQueue, FCB);
+    }
+    else
+    {
+        InterlockedDecrement(&FCB->DisconnectWorkerActive);
+    }
 }
 
 VOID
@@ -992,6 +1080,7 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             }
             else
             {
+                KeCancelTimer(&FCB->DisconnectTimer);
                 while (!IsListEmpty(&FCB->PendingIrpList[FUNCTION_DISCONNECT]))
                 {
                     CurrentEntry = RemoveHeadList(&FCB->PendingIrpList[FUNCTION_DISCONNECT]);
@@ -1019,6 +1108,20 @@ AfdDisconnect(PDEVICE_OBJECT DeviceObject, PIRP Irp,
             {
                 /* Go ahead and execute the disconnect because we're ready for it */
                 Status = DoDisconnect(FCB);
+            }
+            else if (FCB->DisconnectTimeout.QuadPart == 0)
+            {
+                if (FCB->SendIrp.InFlightRequest)
+                    IoCancelIrp(FCB->SendIrp.InFlightRequest);
+                if (!FCB->SendIrp.InFlightRequest)
+                {
+                    AfdFailSendQueue(FCB, STATUS_FILE_CLOSED);
+                    Status = DoDisconnect(FCB);
+                }
+            }
+            else
+            {
+                KeSetTimer(&FCB->DisconnectTimer, FCB->DisconnectTimeout, &FCB->DisconnectDpc);
             }
 
             if (Status != STATUS_PENDING)
@@ -1241,6 +1344,13 @@ AfdDispatch(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     /* query volume info */
     case IRP_MJ_QUERY_VOLUME_INFORMATION:
         return AfdQueryVolumeInformation(DeviceObject, Irp, IrpSp);
+
+    case IRP_MJ_INTERNAL_DEVICE_CONTROL:
+        if (IrpSp->Parameters.DeviceIoControl.IoControlCode == IOCTL_AFD_SET_QOS_DSCP)
+            return AfdSetQosDscp(DeviceObject, Irp, IrpSp);
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
 
     case IRP_MJ_DEVICE_CONTROL:
     {
@@ -1696,6 +1806,7 @@ DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     DriverObject->MajorFunction[IRP_MJ_WRITE] = AfdDispatch;
     DriverObject->MajorFunction[IRP_MJ_READ] = AfdDispatch;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = AfdDispatch;
+    DriverObject->MajorFunction[IRP_MJ_INTERNAL_DEVICE_CONTROL] = AfdDispatch;
     DriverObject->MajorFunction[IRP_MJ_QUERY_VOLUME_INFORMATION] = AfdDispatch;
     DriverObject->DriverUnload = AfdUnload;
     AfdFastIoDispatch.SizeOfFastIoDispatch = sizeof(AfdFastIoDispatch);
