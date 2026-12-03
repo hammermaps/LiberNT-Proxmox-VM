@@ -10,6 +10,7 @@ extern void func_EditImeContext(void);
 extern void func_ImageListApi(void);
 extern void func_ImageListResize(void);
 extern void func_ImageListResizeEdges(void);
+extern void func_ImageListStatistics(void);
 extern void func_ListViewActivate(void);
 extern void func_ListViewGroups(void);
 extern void func_ListViewHover(void);
@@ -19,6 +20,9 @@ extern void func_ListViewListMode(void);
 extern void func_ListViewRedrawHeader(void);
 extern void func_ListViewSnapToGrid(void);
 extern void func_ListViewTileColumns(void);
+extern void func_ListViewTileViewSettings(void);
+extern void func_ListViewFixedTileLayout(void);
+extern void func_ListViewTilePaint(void);
 extern void func_ListViewWorkAreas(void);
 extern void func_LoadIconWithScaleDown(void);
 extern void func_OwnerDrawButtonCues(void);
@@ -48,6 +52,7 @@ const struct test winetest_testlist[] =
     { "ImageListApi", func_ImageListApi },
     { "ImageListResize", func_ImageListResize },
     { "ImageListResizeEdges", func_ImageListResizeEdges },
+    { "ImageListStatistics", func_ImageListStatistics },
     { "ListViewActivate", func_ListViewActivate },
     { "ListViewGroups", func_ListViewGroups },
     { "ListViewHover", func_ListViewHover },
@@ -57,6 +62,9 @@ const struct test winetest_testlist[] =
     { "ListViewRedrawHeader", func_ListViewRedrawHeader },
     { "ListViewSnapToGrid", func_ListViewSnapToGrid },
     { "ListViewTileColumns", func_ListViewTileColumns },
+    { "ListViewTileViewSettings", func_ListViewTileViewSettings },
+    { "ListViewFixedTileLayout", func_ListViewFixedTileLayout },
+    { "ListViewTilePaint", func_ListViewTilePaint },
     { "ListViewWorkAreas", func_ListViewWorkAreas },
     { "LoadIconWithScaleDown", func_LoadIconWithScaleDown },
     { "OwnerDrawButtonCues", func_OwnerDrawButtonCues },

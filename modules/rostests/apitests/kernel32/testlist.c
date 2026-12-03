@@ -28,6 +28,7 @@ extern void func_BackupReadWrite(void);
 extern void func_CalendarDateTime(void);
 extern void func_FatDateTimeConversion(void);
 extern void func_GregorianUtcConversion(void);
+extern void func_FileTimeSystemTimePrecision(void);
 extern void func_CallbackCallingConventions(void);
 extern void func_CallbackMayRunLong(void);
 extern void func_CheckElevationEnabled(void);
@@ -57,6 +58,7 @@ extern void func_ConsoleInsertMode(void);
 extern void func_ConsoleCtrlCRead(void);
 extern void func_ConsoleProcessInheritance(void);
 extern void func_ConsoleReadSharedInput(void);
+extern void func_ConsoleScrollFill(void);
 extern void func_ConsoleVirtualTerminal(void);
 extern void func_CopyContext(void);
 extern void func_CopyFile(void);
@@ -86,6 +88,7 @@ extern void func_ProcessorAffinity(void);
 extern void func_ProcessorGroups(void);
 extern void func_EmulatedProcess(void);
 extern void func_dosdev(void);
+extern void func_DateTimeBufferSizes(void);
 extern void func_DateTimeFormatFlags(void);
 extern void func_EnumDateTimeFormats(void);
 extern void func_EnumSystemCodePages(void);
@@ -249,6 +252,8 @@ extern void func_ThreadPowerThrottling(void);
 extern void func_ThreadPreferredUILanguages(void);
 extern void func_TimeZoneKeepsTime(void);
 extern void func_FileTimeOrdering(void);
+extern void func_CalendarInfoOutput(void);
+extern void func_LocalFileTimeConversion(void);
 extern void func_ProcessPowerThrottling(void);
 extern void func_TransactedFileApis(void);
 extern void func_ProcessorEfficiency(void);
@@ -283,6 +288,7 @@ extern void func_LoadStringBase(void);
 extern void func_NamedPipeAttribute(void);
 extern void func_ObjectCreation(void);
 extern void func_ReplacePartitionUnit(void);
+extern void func_LoadStringByReference(void);
 const struct test winetest_testlist[] =
 {
     { "HeapGrowInPlace", func_HeapGrowInPlace },
@@ -313,6 +319,7 @@ const struct test winetest_testlist[] =
     { "CalendarDateTime",            func_CalendarDateTime },
     { "FatDateTimeConversion",       func_FatDateTimeConversion },
     { "GregorianUtcConversion",     func_GregorianUtcConversion },
+    { "FileTimeSystemTimePrecision", func_FileTimeSystemTimePrecision },
     { "CallbackCallingConventions", func_CallbackCallingConventions },
     { "CallbackMayRunLong",          func_CallbackMayRunLong },
     { "CheckElevationEnabled",       func_CheckElevationEnabled },
@@ -342,6 +349,7 @@ const struct test winetest_testlist[] =
     { "ConsoleCtrlCRead",            func_ConsoleCtrlCRead },
     { "ConsoleProcessInheritance",   func_ConsoleProcessInheritance },
     { "ConsoleReadSharedInput",      func_ConsoleReadSharedInput },
+    { "ConsoleScrollFill",           func_ConsoleScrollFill },
     { "ConsoleVirtualTerminal",      func_ConsoleVirtualTerminal },
     { "CopyContext",                 func_CopyContext },
     { "CopyFile",                func_CopyFile },
@@ -371,6 +379,7 @@ const struct test winetest_testlist[] =
     { "ProcessorGroups",             func_ProcessorGroups },
     { "EmulatedProcess",             func_EmulatedProcess },
     { "dosdev",                      func_dosdev },
+    { "DateTimeBufferSizes",          func_DateTimeBufferSizes },
     { "DateTimeFormatFlags",         func_DateTimeFormatFlags },
     { "EnumDateTimeFormats",         func_EnumDateTimeFormats },
     { "EnumSystemCodePages",         func_EnumSystemCodePages },
@@ -531,6 +540,8 @@ const struct test winetest_testlist[] =
     { "ThreadPreferredUILanguages",  func_ThreadPreferredUILanguages },
     { "TimeZoneKeepsTime",           func_TimeZoneKeepsTime },
     { "FileTimeOrdering",             func_FileTimeOrdering },
+    { "CalendarInfoOutput",           func_CalendarInfoOutput },
+    { "LocalFileTimeConversion",      func_LocalFileTimeConversion },
     { "ProcessPowerThrottling",      func_ProcessPowerThrottling },
     { "TransactedFileApis",          func_TransactedFileApis },
     { "ProcessorEfficiency",         func_ProcessorEfficiency },
@@ -564,5 +575,6 @@ const struct test winetest_testlist[] =
     { "NamedPipeAttribute", func_NamedPipeAttribute },
     { "ObjectCreation", func_ObjectCreation },
     { "ReplacePartitionUnit", func_ReplacePartitionUnit },
+    { "LoadStringByReference", func_LoadStringByReference },
     { 0, 0 }
 };

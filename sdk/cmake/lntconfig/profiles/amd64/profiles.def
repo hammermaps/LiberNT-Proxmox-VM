@@ -1,0 +1,18 @@
+config PROFILE_AMD64
+    prompt "Target profile"
+    type choice
+    var LNTCONFIG_PROFILE
+    value generic "Generic AMD64"
+    value lattepandamu "LattePanda Mu"
+    value proxmox-amd64 "Proxmox AMD64 (Release)"
+    value proxmox-amd64-debug "Proxmox AMD64 (Debug)"
+    default generic
+    depends ARCH=amd64
+    help
+      Generic builds the architecture-independent AMD64 target.
+
+      LattePanda Mu adds the board-specific UEFI HTTP boot option in the
+      Boot options menu and its external UEFI network stack.
+
+      Proxmox profiles check the guest driver targets and build separate
+      installation ISOs. Use the Debug profile for serial boot diagnostics.

@@ -12,7 +12,7 @@ set(BOOTLOADER_LOAD_OPTIONS "KDWATCHDOG=0" CACHE STRING "Extra kernel load optio
 # A medium the system cannot write to, such as a RAM disk on a machine with no
 # storage driver, keeps no log file; those boards ask for the screen instead.
 set(BOOTLOADER_DEBUG_PORT "FILE" CACHE STRING "Where the kernel debugger writes: FILE, SCREEN, NET or COMn")
-if(ROSCONFIG_PROFILE STREQUAL "proxmox-amd64-debug")
+if(LNTCONFIG_PROFILE STREQUAL "proxmox-amd64-debug")
     set(BOOTLOADER_KERNEL_DEBUG ON)
     set(BOOTLOADER_DEBUG_PORT "COM1")
 endif()

@@ -74,6 +74,8 @@ list(APPEND SOURCE
     _ismbbalpha_l.c
     iswcntrl.c
     minmax.c
+    fabs_special.c
+    remainder_special.c
     strcmp.c
     wcsset_s.c
     wcsnset_s.c
@@ -209,12 +211,17 @@ list(APPEND SOURCE
 
 if(ARCH STREQUAL "i386")
     add_asm_files(ucrtbase_apitest_asm
+        i386/fabs_bits.s
         ../crt/i386/setjmp_helper.s
     )
 elseif(ARCH STREQUAL "amd64")
     add_asm_files(ucrtbase_apitest_asm
         ../crt/amd64/setjmp_helper.s
     )
+endif()
+
+if(NOT ARCH STREQUAL "i386")
+    list(APPEND SOURCE fabs_bits.c)
 endif()
 
 add_executable(ucrtbase_apitest ${SOURCE} ${ucrtbase_apitest_asm})

@@ -47,7 +47,7 @@ elseif(ARCH STREQUAL "arm")
     endif()
 elseif(ARCH STREQUAL "amd64")
     add_registry_inf(hivesys_x86.inf hivesys_amd64.inf)
-    if(ROSCONFIG_PROFILE MATCHES "^proxmox-amd64(-debug)?$")
+    if(LNTCONFIG_PROFILE MATCHES "^proxmox-amd64(-debug)?$")
         add_registry_inf(hivesys_proxmox.inf)
     endif()
 elseif(ARCH STREQUAL "i386")
@@ -157,7 +157,8 @@ add_livecd_shortcut("Install LiberNT"
     CMDLINE_ARGS "/D /E:ON /C \"start ${envvar_systemdrive}\\${envvar_archdir}\\libernt.exe\""
     ICON "${envvar_systemdrive}\\${ARCH}\\libernt.exe"
     MINIMIZE
-    DESTINATION "${dir_allusers_desktop}")
+    DESTINATION "${dir_allusers_desktop}"
+    FOR livecd)
 add_livecd_shortcut("Finish Setup"
     "shell:system\\oobe\\oobe.exe" ICON_INDEX 0
     DESTINATION "${dir_startmenu_programs}"

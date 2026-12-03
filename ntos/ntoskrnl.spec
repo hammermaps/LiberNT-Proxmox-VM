@@ -294,6 +294,7 @@
 @ stdcall FsRtlNotifyVolumeEvent(ptr long)
 @ stdcall FsRtlNumberOfRunsInBaseMcb(ptr)
 @ stdcall FsRtlOplockBreakH(ptr ptr long ptr ptr ptr)
+@ stdcall FsRtlOplockBreakToNone(ptr ptr ptr ptr ptr ptr)
 @ stdcall FsRtlOplockIsSharedRequest(ptr)
 @ stdcall FsRtlNumberOfRunsInLargeMcb(ptr)
 @ stdcall FsRtlNumberOfRunsInMcb(ptr)
@@ -340,6 +341,7 @@
 @ stdcall InbvEnableDisplayString(long)
 @ stdcall InbvGetGopFrameBufferInfo(ptr)
 @ stdcall InbvGetGopFrameBufferTransform(ptr)
+@ stdcall InbvGetGopPciLocation(ptr ptr ptr)
 @ stdcall InbvHasValidGopFrameBuffer()
 @ stdcall InbvInstallDisplayStringFilter(ptr)
 @ stdcall InbvIsBootDriverInstalled()
@@ -1844,7 +1846,6 @@
 @ stdcall -arch=win64 ExTimedWaitForUnblockPushLock()
 @ stdcall -arch=win64 ExTryToAcquireResourceExclusiveLite()
 @ stdcall -arch=win64 ExWaitForUnblockPushLock()
-@ stdcall -arch=win64 FsRtlOplockBreakToNone()
 @ stdcall -arch=arm64 KdLogDbgPrint()
 @ stdcall -arch=win64 KeAlertThread()
 @ stdcall -arch=win64 KeRemoveQueueApc()
@@ -1912,7 +1913,7 @@
 @ stdcall ZwLockFile(ptr ptr ptr ptr ptr ptr ptr long long long)
 @ stdcall -arch=win64 ZwLockProductActivationKeys()
 @ stdcall -arch=win64 ZwLockVirtualMemory()
-@ stdcall -arch=win64 ZwNotifyChangeDirectoryFile()
+@ stdcall ZwNotifyChangeDirectoryFile(ptr ptr ptr ptr ptr ptr long long long)
 @ stdcall ZwProtectVirtualMemory(ptr ptr ptr long ptr)
 @ stdcall -arch=arm64 ZwQueryIntervalProfile()
 @ stdcall -arch=win64 ZwQueryQuotaInformationFile()
@@ -2144,7 +2145,7 @@
 @ stdcall ExGetFirmwareEnvironmentVariable(ptr ptr ptr ptr ptr)
 @ stdcall ExGetFirmwareType()
 @ stub -arch=win64 ExGetLicenseTamperState
-@ stub -arch=win64 ExGetPrmInterface
+@ cdecl -arch=win64 ExGetPrmInterface(long ptr)
 @ stdcall -arch=win64 ExGetSystemFirmwareTable(long long ptr long ptr)
 @ stub -arch=win64 ExInitializeAutoExpandPushLock
 @ stdcall ExInitializeFastOwnerEntry(ptr) ExpInitializeFastOwnerEntry
@@ -2238,7 +2239,7 @@
 @ stdcall -arch=win64 FsRtlCheckOplockEx2(ptr ptr long long ptr ptr ptr int64 ptr ptr)
 @ stdcall -arch=win64 FsRtlCheckOplockForFsFilterCallback(ptr ptr long)
 @ stdcall -arch=win64 FsRtlCheckUpperOplock(ptr long ptr ptr ptr long)
-@ stdcall -arch=win64 FsRtlCurrentOplock(ptr)
+@ stdcall FsRtlCurrentOplock(ptr)
 @ stub -arch=win64 FsRtlDedupChangeInit
 @ stub -arch=win64 FsRtlDedupChangeLogOverwriteOrFree
 @ stub -arch=win64 FsRtlDedupChangeLogWrite
@@ -2293,10 +2294,10 @@
 @ stdcall -arch=win64 FsRtlNotifyVolumeEventEx(ptr long ptr)
 @ stub -arch=win64 FsRtlOpenFileSystemRegistryKeyFromFsGuid
 @ stdcall -arch=win64 FsRtlOplockBreakH2(ptr ptr long ptr ptr ptr ptr ptr)
-@ stdcall -arch=win64 FsRtlOplockBreakToNoneEx(ptr ptr long ptr ptr ptr)
-@ stdcall -arch=win64 FsRtlOplockFsctrlEx(ptr ptr long long)
+@ stdcall FsRtlOplockBreakToNoneEx(ptr ptr long ptr ptr ptr)
+@ stdcall FsRtlOplockFsctrlEx(ptr ptr long long)
 @ stdcall -arch=win64 FsRtlOplockGetAnyBreakOwnerProcess(ptr)
-@ stdcall -arch=win64 FsRtlOplockKeysEqual(ptr ptr)
+@ stdcall FsRtlOplockKeysEqual(ptr ptr)
 @ stdcall -arch=win64 FsRtlPrepareMdlWriteEx(ptr ptr long long ptr ptr)
 @ stdcall FsRtlPrepareToReuseEcp(ptr)
 @ stdcall -arch=win64 FsRtlQueryCachedVdl(ptr ptr)
@@ -2362,11 +2363,11 @@
 @ stdcall -arch=win64 IoAcquireKsrPersistentMemory(ptr ptr ptr ptr)
 @ stdcall -arch=win64 IoAcquireKsrPersistentMemoryEx(ptr ptr ptr ptr ptr ptr ptr)
 @ stub -arch=win64 IoAddBugcheckTriageThread
-@ stub -arch=win64 IoAdjustStackSizeForRedirection
+@ stdcall IoAdjustStackSizeForRedirection(ptr ptr ptr)
 @ stdcall IoAllocateIrpEx(ptr long long)
 @ stub -arch=win64 IoAllocateMiniCompletionPacket
 @ stdcall -arch=win64 IoAllocateSfioStreamIdentifier(ptr long ptr ptr)
-@ stdcall -arch=win64 IoApplyPriorityInfoThread(ptr ptr ptr)
+@ stdcall IoApplyPriorityInfoThread(ptr ptr ptr)
 @ stub -arch=win64 IoBoostThreadIo
 @ stub -arch=win64 IoCancelMiniCompletionPacket
 @ stdcall -arch=win64 IoCheckFileObjectOpenedAsCopyDestination(ptr)
@@ -2401,7 +2402,7 @@
 @ stdcall -arch=win64 IoGetAffinityInterrupt(ptr ptr)
 @ stdcall -arch=win64 IoGetBootDiskInformationLite(ptr)
 @ stdcall -arch=win64 IoGetContainerInformation(long ptr ptr long)
-@ stdcall -arch=win64 IoGetCopyInformationExtension(ptr ptr)
+@ stdcall IoGetCopyInformationExtension(ptr ptr)
 @ stdcall IoGetDeviceDirectory(ptr long long ptr ptr)
 @ stdcall IoGetDeviceInterfacePropertyData(ptr ptr long long long ptr ptr ptr)
 @ stdcall IoGetDeviceNumaNode(ptr ptr)
@@ -2409,10 +2410,10 @@
 @ stdcall -arch=win64 IoGetDriverProxyEndpointWrapper(ptr long)
 @ stdcall -arch=win64 IoGetDriverProxyFeatures(ptr ptr)
 @ stdcall -arch=win64 IoGetFsTrackOffsetState(ptr ptr ptr)
-@ stdcall -arch=win64 IoGetFsZeroingOffset(ptr ptr)
+@ stdcall IoGetFsZeroingOffset(ptr ptr)
 @ stub -arch=win64 IoGetGenericIrpExtension
 @ stdcall -arch=win64 IoGetInitiatorProcess(ptr)
-@ stdcall -arch=win64 IoGetIoAttributionHandle(ptr ptr)
+@ stdcall IoGetIoAttributionHandle(ptr ptr)
 @ stdcall IoGetIommuInterface(long ptr)
 @ stdcall IoGetIommuInterfaceEx(long int64 ptr)
 @ stdcall -arch=win64 IoGetKsrPersistentMemoryBuffer(ptr ptr ptr)
@@ -2437,10 +2438,10 @@
 @ stdcall -arch=win64 IoMapKsrPersistentMemoryEx(ptr ptr ptr ptr ptr ptr)
 @ stdcall IoOpenDriverRegistryKey(ptr long long long ptr)
 @ stdcall IoPropagateActivityIdToThread(ptr ptr ptr)
-@ stub -arch=win64 IoPropagateIrpExtension
-@ stub -arch=win64 IoPropagateIrpExtensionEx
+@ stdcall IoPropagateIrpExtension(ptr ptr long)
+@ stdcall IoPropagateIrpExtensionEx(ptr ptr int64 long)
 @ stdcall IoQueryFullDriverPath(ptr ptr)
-@ stdcall -arch=win64 IoQueryInformationByName(ptr ptr ptr long long long ptr)
+@ stdcall IoQueryInformationByName(ptr ptr ptr long long long ptr)
 @ stub -arch=arm64 IoQueryInterface
 @ stdcall -arch=win64 IoQueryKsrPersistentMemorySize(ptr ptr ptr)
 @ stdcall -arch=win64 IoQueryKsrPersistentMemorySizeEx(ptr ptr ptr ptr ptr ptr)
@@ -2472,15 +2473,15 @@
 @ stub -arch=win64 IoSetDependency
 @ stdcall -arch=win64 IoSetFileObjectIgnoreSharing(ptr)
 @ stdcall -arch=win64 IoSetFsTrackOffsetState(ptr ptr int64)
-@ stdcall -arch=win64 IoSetFsZeroingOffset(ptr long)
-@ stdcall -arch=win64 IoSetFsZeroingOffsetRequired(ptr)
+@ stdcall IoSetFsZeroingOffset(ptr long)
+@ stdcall IoSetFsZeroingOffsetRequired(ptr)
 @ stub -arch=win64 IoSetGenericIrpExtension
 @ stdcall -arch=win64 IoSetIoAttributionIrp(ptr ptr long)
 @ stub -arch=win64 IoSetIoCompletionEx
 @ stub -arch=win64 IoSetIoCompletionEx3
-@ stdcall -arch=win64 IoSetIoPriorityHint(ptr long)
-@ stub -arch=win64 IoSetIoPriorityHintIntoFileObject
-@ stub -arch=win64 IoSetIoPriorityHintIntoThread
+@ stdcall IoSetIoPriorityHint(ptr long)
+@ stdcall IoSetIoPriorityHintIntoFileObject(ptr long)
+@ stdcall IoSetIoPriorityHintIntoThread(ptr long)
 @ stdcall IoSetIrpExtraCreateParameter(ptr ptr)
 @ stdcall -arch=win64 IoSetLinkShareAccess(long long ptr ptr ptr long)
 @ stdcall -arch=win64 IoSetShadowFileInformation(ptr ptr ptr)
@@ -3391,28 +3392,28 @@
 @ stdcall ZwTraceControl(long ptr long ptr long ptr)
 @ stdcall -version=0x602+ -arch=win64 ZwUpdateWnfStateData(ptr ptr long ptr ptr long long)
 @ stdcall -arch=arm64 ZwWaitForAlertByThreadId(ptr ptr)
-@ stub -arch=win64 _makepath_s
+@ cdecl -arch=win64 _makepath_s()
 @ cdecl _snprintf_s()
-@ stub -arch=win64 _snscanf_s
+@ cdecl -arch=win64 _snscanf_s()
 @ cdecl _snwprintf_s()
 @ cdecl _snwscanf_s()
-@ stub -arch=win64 _splitpath_s
-@ stub -arch=win64 _strnset_s
-@ stub -arch=win64 _strset_s
-@ stub -arch=win64 _strtoui64
-@ stub -arch=win64 _ultoa_s
+@ cdecl -arch=win64 _splitpath_s()
+@ cdecl -arch=win64 _strnset_s()
+@ cdecl -arch=win64 _strset_s()
+@ cdecl -arch=win64 _strtoui64()
+@ cdecl -arch=win64 _ultoa_s()
 @ cdecl _ultow_s()
 @ cdecl _vsnprintf_s()
 @ cdecl _vsnwprintf_s()
 @ cdecl _wcslwr_s()
 @ cdecl _wcsnset_s()
-@ stub -arch=win64 _wcsset_s
-@ stub -arch=win64 _wmakepath_s
+@ cdecl -arch=win64 _wcsset_s()
+@ cdecl -arch=win64 _wmakepath_s()
 @ cdecl _wsplitpath_s()
 @ cdecl bsearch_s()
 @ cdecl memcpy_s()
 @ cdecl memmove_s()
-@ stub -arch=win64 qsort_s
+@ cdecl -arch=win64 qsort_s()
 @ cdecl sprintf_s()
 @ cdecl sscanf_s()
 @ cdecl strcat_s()

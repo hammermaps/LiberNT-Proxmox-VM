@@ -27,6 +27,7 @@ list(APPEND SOURCE
     #CUserNotification.cpp # Test is broken on Win 2003
     Control_RunDLLW.cpp
     DragDrop.cpp
+    DriveOptimizeAvailability.cpp
     ExtractIconEx.cpp
     FileTypeName.cpp
     FindExecutable.cpp
@@ -49,6 +50,7 @@ list(APPEND SOURCE
     PreviewHandler.cpp
     ProgramFilesDir.cpp
     SHGetFolderPathToken.cpp
+    SHSetFolderPath.cpp
     RealShellExecuteEx.cpp
     RecycleBin.cpp
     RecentDocs.cpp

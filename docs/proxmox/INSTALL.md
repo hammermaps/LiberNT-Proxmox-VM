@@ -3,10 +3,10 @@
 Build the debug and release variants with the existing LiberNT toolchain and ISO target.
 
 ```sh
-./configure.sh --clang --arch amd64 -DCMAKE_BUILD_TYPE=Debug -DROSCONFIG_PROFILE=proxmox-amd64-debug
+./configure.sh --clang --arch amd64 -DCMAKE_BUILD_TYPE=Debug -DLNTCONFIG_PROFILE=proxmox-amd64-debug
 CCACHE_DISABLE=1 cmake --build output-Clang-amd64-debug --target liberntiso
 
-./configure.sh --clang --arch amd64 --release -DROSCONFIG_PROFILE=proxmox-amd64
+./configure.sh --clang --arch amd64 --release -DLNTCONFIG_PROFILE=proxmox-amd64
 CCACHE_DISABLE=1 cmake --build output-Clang-amd64-release --target liberntiso
 ```
 

@@ -183,10 +183,10 @@ if(DEFINED EFI_PLATFORM_ID)
 endif()
 
 set(_bootcd_name "LiberNT.iso")
-if(ROSCONFIG_PROFILE STREQUAL "proxmox-amd64")
+if(LNTCONFIG_PROFILE STREQUAL "proxmox-amd64")
     set(_bootcd_name "LiberNT-Proxmox-amd64.iso")
     set(_proxmox_build_type "Release")
-elseif(ROSCONFIG_PROFILE STREQUAL "proxmox-amd64-debug")
+elseif(LNTCONFIG_PROFILE STREQUAL "proxmox-amd64-debug")
     set(_bootcd_name "LiberNT-Proxmox-amd64-debug.iso")
     set(_proxmox_build_type "Debug")
 endif()
@@ -194,13 +194,13 @@ set(_bootcd_path "${REACTOS_BINARY_DIR}/${_bootcd_name}")
 
 if(DEFINED _proxmox_build_type)
     if(NOT CMAKE_BUILD_TYPE STREQUAL _proxmox_build_type)
-        message(FATAL_ERROR "${ROSCONFIG_PROFILE} requires -DCMAKE_BUILD_TYPE=${_proxmox_build_type}")
+        message(FATAL_ERROR "${LNTCONFIG_PROFILE} requires -DCMAKE_BUILD_TYPE=${_proxmox_build_type}")
     endif()
     set(_proxmox_manifest_command
         COMMAND ${CMAKE_COMMAND}
             "-DISO=${_bootcd_path}"
             "-DSOURCE_DIR=${REACTOS_SOURCE_DIR}"
-            "-DPROFILE=${ROSCONFIG_PROFILE}"
+            "-DPROFILE=${LNTCONFIG_PROFILE}"
             "-DBUILD_TYPE=${CMAKE_BUILD_TYPE}"
             "-DCOMPILER=${CMAKE_C_COMPILER_ID} ${CMAKE_C_COMPILER_VERSION}"
             -P "${REACTOS_SOURCE_DIR}/sdk/cmake/proxmox_manifest.cmake")

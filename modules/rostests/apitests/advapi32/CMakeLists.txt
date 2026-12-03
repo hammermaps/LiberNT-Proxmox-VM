@@ -22,7 +22,9 @@ list(APPEND SOURCE
     DuplicateTokenEx.c
     EnableTraceEx.c
     EnumerateTraceGuidsEx.c
+    LsaLookupPolicy.c
     SechostExports.c
+    WmiInstanceName.c
     ServiceDynamic.c
     ServiceWait.c
     TraceEnable.c

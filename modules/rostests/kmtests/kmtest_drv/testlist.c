@@ -125,6 +125,7 @@ KMT_TESTFUNC Test_ExExtrasRundownClassic;
 KMT_TESTFUNC Test_ExExtrasFirmware;
 KMT_TESTFUNC Test_ExExtrasRcu;
 KMT_TESTFUNC Test_ExExtrasPool;
+KMT_TESTFUNC Test_ExExtrasPrm;
 KMT_TESTFUNC Test_PoExtras;
 KMT_TESTFUNC Test_MmExtras;
 KMT_TESTFUNC Test_MmExtrasMapViewEx;
@@ -133,6 +134,9 @@ KMT_TESTFUNC Test_IoExtrasFile;
 KMT_TESTFUNC Test_IoExtrasIrp;
 KMT_TESTFUNC Test_IoExtrasWork;
 KMT_TESTFUNC Test_IoExtrasBootDisk;
+KMT_TESTFUNC Test_IoExtrasPriority;
+KMT_TESTFUNC Test_IoExtrasPropagate;
+KMT_TESTFUNC Test_IoExtrasRedirection;
 KMT_TESTFUNC Test_IoExtrasKsr;
 KMT_TESTFUNC Test_RtlExtras;
 KMT_TESTFUNC Test_FsRtlExtrasMcb;
@@ -330,6 +334,7 @@ KMT_TESTFUNC Test_KeClockKeepAlive;
 KMT_TESTFUNC Test_KeClockWatchdog;
 KMT_TESTFUNC Test_KeModern;
 #ifdef _M_ARM64
+KMT_TESTFUNC Test_HalCrashDumpRegisters;
 KMT_TESTFUNC Test_HalArm64Ipi;
 KMT_TESTFUNC Test_HalArm64Layout;
 KMT_TESTFUNC Test_HalArm64Stage1;
@@ -392,6 +397,7 @@ KMT_TESTFUNC Test_KePcr;
 KMT_TESTFUNC Test_KePerformanceCounter;
 KMT_TESTFUNC Test_RtlImageKM;
 KMT_TESTFUNC Test_CrtSecureKM;
+KMT_TESTFUNC Test_CrtSecureKMNarrow;
 KMT_TESTFUNC Test_RtlQueryRegistryKM;
 KMT_TESTFUNC Test_RtlRandomKM;
 KMT_TESTFUNC Test_ZwSystemInfoKM;
@@ -846,6 +852,7 @@ const KMT_TEST TestList[] =
     { "-KeClockWatchdog",                   Test_KeClockWatchdog },
     { "KeModern",                           Test_KeModern },
 #ifdef _M_ARM64
+    { "HalCrashDumpRegisters",              Test_HalCrashDumpRegisters },
     { "HalArm64Ipi",                        Test_HalArm64Ipi },
     { "HalArm64Layout",                     Test_HalArm64Layout },
     { "HalArm64Stage1",                     Test_HalArm64Stage1 },
@@ -998,6 +1005,7 @@ const KMT_TEST TestList[] =
     { "ExExtrasFirmware",                   Test_ExExtrasFirmware },
     { "ExExtrasRcu",                        Test_ExExtrasRcu },
     { "ExExtrasPool",                       Test_ExExtrasPool },
+    { "ExExtrasPrm",                        Test_ExExtrasPrm },
     { "PoExtras",                           Test_PoExtras },
     { "MmExtras",                           Test_MmExtras },
     { "MmExtrasMapViewEx",                  Test_MmExtrasMapViewEx },
@@ -1006,6 +1014,9 @@ const KMT_TEST TestList[] =
     { "IoExtrasIrp",                        Test_IoExtrasIrp },
     { "IoExtrasWork",                       Test_IoExtrasWork },
     { "IoExtrasBootDisk",                   Test_IoExtrasBootDisk },
+    { "IoExtrasPriority",                   Test_IoExtrasPriority },
+    { "IoExtrasPropagate",                  Test_IoExtrasPropagate },
+    { "IoExtrasRedirection",                Test_IoExtrasRedirection },
     { "IoExtrasKsr",                        Test_IoExtrasKsr },
     { "RtlExtras",                          Test_RtlExtras },
     { "FsRtlExtrasMcb",                      Test_FsRtlExtrasMcb },
@@ -1058,6 +1069,7 @@ const KMT_TEST TestList[] =
     { "RtlGuidKM",                          Test_RtlGuidKM },
     { "RtlImageKM",                         Test_RtlImageKM },
     { "CrtSecureKM",                        Test_CrtSecureKM },
+    { "CrtSecureKMNarrow",                  Test_CrtSecureKMNarrow },
     { "RtlQueryRegistryKM",                 Test_RtlQueryRegistryKM },
     { "RtlRandomKM",                        Test_RtlRandomKM },
     { "ZwDuplicateKM",                      Test_ZwDuplicateKM },
