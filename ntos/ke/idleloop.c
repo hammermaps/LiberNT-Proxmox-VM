@@ -66,6 +66,8 @@ VOID
 KiIdleSleep(
     _Inout_ PKPRCB Prcb)
 {
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+
     if (!KiIsProcessorInSet(KiIdleSummary, Prcb->Number))
         KiInterlockedAddProcessorToSet(KiIdleSummary, Prcb->Number);
 
