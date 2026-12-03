@@ -772,6 +772,12 @@ PortReportLuns(
         KeWaitForSingleObject(&Event, Executive, KernelMode, FALSE, NULL);
 
     SrbStatus = SRB_STATUS(Srb.SrbStatus);
+    if (SrbStatus == SRB_STATUS_INVALID_TARGET_ID)
+    {
+        ExFreePoolWithTag(Buffer, TAG_INQUIRY_DATA);
+        return STATUS_NO_SUCH_DEVICE;
+    }
+
     if (((SrbStatus == SRB_STATUS_SUCCESS) || (SrbStatus == SRB_STATUS_DATA_OVERRUN)) &&
         (Srb.DataTransferLength >= 8))
     {
@@ -954,7 +960,13 @@ PortFdoScanBus(
                 continue;
 
             RtlZeroMemory(Present, sizeof(Present));
-            Reported = NT_SUCCESS(PortReportLuns(PdoExtension, MaximumLuns, Present));
+            Status = PortReportLuns(PdoExtension, MaximumLuns, Present);
+            if (Status == STATUS_NO_SUCH_DEVICE)
+            {
+                PortDeletePdo(PdoExtension);
+                continue;
+            }
+            Reported = NT_SUCCESS(Status);
             if (!Reported)
             {
                 for (Lun = 1; Lun < MaximumLuns; Lun++)
