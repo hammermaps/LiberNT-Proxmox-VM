@@ -6,6 +6,16 @@
  */
 
 #include <rtl_native.h>
+#if defined(RTL_KERNEL_MODE)
+ULONG
+NTAPI
+KeQueryActiveProcessorCountEx(
+    USHORT GroupNumber);
+
+HANDLE
+NTAPI
+PsGetCurrentThreadId(VOID);
+#endif
 
 #define NDEBUG
 #include <debug.h>
@@ -108,7 +118,23 @@ static
 ULONG
 RtlpSrwSpinLimit(VOID)
 {
+#if defined(RTL_KERNEL_MODE)
+    return KeQueryActiveProcessorCountEx(ALL_PROCESSOR_GROUPS) > 1 ? RTLP_SRWLOCK_SPIN_COUNT : 0;
+#else
     return NtCurrentPeb()->NumberOfProcessors > 1 ? RTLP_SRWLOCK_SPIN_COUNT : 0;
+#endif
+}
+
+static
+ULONG_PTR
+RtlpSrwThreadKey(VOID)
+{
+#if defined(RTL_KERNEL_MODE)
+    return (ULONG_PTR)PsGetCurrentThreadId();
+#else
+    PTEB Teb = NtCurrentTeb();
+    return (ULONG_PTR)Teb->ClientId.UniqueThread;
+#endif
 }
 
 static
@@ -128,7 +154,7 @@ static
 PRTLP_SRWLOCK_BACKOFF
 RtlpSrwBackoffSlot(VOID)
 {
-    ULONG_PTR Thread = (ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread;
+    ULONG_PTR Thread = RtlpSrwThreadKey();
 
     return &RtlpSrwBackoffSlots[(Thread >> 2) & (RTLP_SRWLOCK_BACKOFF_SLOTS - 1)];
 }
@@ -141,7 +167,7 @@ RtlpSrwCasBackoff(
     PRTLP_SRWLOCK_BACKOFF Slot = RtlpSrwBackoffSlot();
     LONG Level = Slot->Level;
     ULONG Window = 64u << min((ULONG)Level + *Failures, (ULONG)RTLP_SRWLOCK_BACKOFF_MAX);
-    ULONG Seed = (ULONG)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread * 2654435761u + *Failures * 40503u;
+    ULONG Seed = (ULONG)RtlpSrwThreadKey() * 2654435761u + *Failures * 40503u;
     ULONG Pause = Window / 2 + (Seed >> 7) % (Window / 2);
     ULONG Index;
 
@@ -173,7 +199,7 @@ RtlpSrwTurnSpin(
     _Inout_ PRTLP_SRWLOCK_BACKOFF Slot,
     _In_ ULONG Window)
 {
-    ULONG Seed = Slot->TurnSeed * 1664525u + 1013904223u + (ULONG)(ULONG_PTR)NtCurrentTeb()->ClientId.UniqueThread;
+    ULONG Seed = Slot->TurnSeed * 1664525u + 1013904223u + (ULONG)RtlpSrwThreadKey();
     ULONG Pause = Window / 2 + (Seed >> 8) % (Window / 2);
     ULONG Index;
 
@@ -353,7 +379,7 @@ RtlpSrwWait(
     LONG_PTR Value;
 
     Waiter.Lock = SRWLock;
-    Waiter.ThreadId = NtCurrentTeb()->ClientId.UniqueThread;
+    Waiter.ThreadId = (HANDLE)RtlpSrwThreadKey();
     Waiter.NextWake = NULL;
     Waiter.Exclusive = Exclusive;
     Waiter.Woken = 0;

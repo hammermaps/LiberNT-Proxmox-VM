@@ -119,6 +119,7 @@ list(APPEND PCH_SKIP_SOURCE
 add_executable(ntoskrnl
     ${ntoskrnl_asm}
     ${NTOSKRNL_SOURCE}
+    $<TARGET_OBJECTS:rtl_srw_kernel>
     ${PCH_SKIP_SOURCE}
     ntoskrnl.rc
     ${CMAKE_CURRENT_BINARY_DIR}/ntoskrnl.def)

@@ -205,6 +205,10 @@ endif()
 
 add_asm_files(rtl_asm ${ASM_SOURCE})
 add_library(rtl ${SOURCE} ${rtl_asm})
+add_library(rtl_srw_kernel OBJECT srw.c)
+target_compile_definitions(rtl_srw_kernel PRIVATE RTL_KERNEL_MODE _NTDDK_)
+target_precompile_headers(rtl_srw_kernel PRIVATE rtl.h)
+add_dependencies(rtl_srw_kernel psdk asm)
 if(ARCH STREQUAL "riscv64")
     # One reader-driven decoder shared by native RTL and remote DbgHelp walks.
     add_library(riscv64_rvuw STATIC riscv64/rvuw.c)
