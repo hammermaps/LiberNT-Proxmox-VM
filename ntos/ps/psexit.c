@@ -328,8 +328,7 @@ PspExitThread(
     Teb = Thread->Tcb.Teb;
     if (Teb != NULL)
     {
-        /* The last thread's stack and TEB went with the address space PspExitProcess cleaned */
-        if (!LastThread)
+        if (!LastThread && Process->HasAddressSpace)
         {
             PspReleaseUserStack(Teb);
             MmDeleteTeb(Process, Teb);

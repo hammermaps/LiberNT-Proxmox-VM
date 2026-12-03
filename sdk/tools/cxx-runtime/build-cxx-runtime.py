@@ -122,7 +122,7 @@ def main():
     for language in ['C', 'CXX']:
         config += [f'set(CMAKE_{language}_FLAGS_INIT {cmake_string(flags)})',
                    f'set(CMAKE_{language}_STANDARD_LIBRARIES "" CACHE STRING "" FORCE)']
-    config += [f'set(CMAKE_ASM_FLAGS_INIT {cmake_string(machine_flags)})']
+    config += [f'set(CMAKE_ASM_FLAGS_INIT {cmake_string(f"--target={triple} {machine_flags}".strip())})']
     toolchain_file = runtime / 'reactos-toolchain.cmake'
     toolchain_file.write_text('\n'.join(config) + '\n')
     options = {

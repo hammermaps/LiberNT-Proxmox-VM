@@ -257,17 +257,6 @@ PortDeletePdo(
  * from the MDL the I/O manager built for the transfer. Physically adjacent
  * pages are coalesced so the list stays short.
  */
-typedef struct _PORT_SRBEX_REQUEST
-{
-    STORAGE_REQUEST_BLOCK Srb;
-    STOR_ADDR_BTL8 Address;
-    union
-    {
-        SRBEX_DATA_SCSI_CDB16 Scsi;
-        SRBEX_DATA_PNP Pnp;
-    };
-} PORT_SRBEX_REQUEST, *PPORT_SRBEX_REQUEST;
-
 NTSTATUS PortFdoInitializeRequestPools(_In_ PFDO_DEVICE_EXTENSION FdoExtension)
 {
     ULONG MaximumPages, Size, Count, Index;
@@ -421,14 +410,23 @@ static VOID PortDumpPollInterrupts(_In_ PFDO_DEVICE_EXTENSION FdoExtension)
     MiniportHwInterrupt(&FdoExtension->Miniport);
 }
 
+static NTSTATUS PortInitializeExtendedSrb(_In_ PFDO_DEVICE_EXTENSION FdoExtension,
+                                          _In_ PSCSI_REQUEST_BLOCK LegacySrb,
+                                          _Inout_ PSTOR_SRB_CONTEXT SrbContext,
+                                          _Out_ PPORT_SRBEX_REQUEST Request);
+
 static NTSTATUS PortDumpSubmitOnce(_In_ PPORT_DUMP_CONTEXT DumpContext, _In_ UCHAR Function, _In_ ULONG64 DiskByteOffset, _In_ PHYSICAL_ADDRESS Buffer, _In_ ULONG Length)
 {
     PFDO_DEVICE_EXTENSION FdoExtension;
+    PPORT_SRBEX_REQUEST MiniportRequest;
+    PSCSI_REQUEST_BLOCK MiniportSrb;
+    NTSTATUS Status;
     ULONG64 BlockAddress;
     ULONG BlockCount;
     ULONG Timeout;
 
     FdoExtension = DumpContext->PdoExtension->FdoExtension;
+    MiniportRequest = &DumpContext->MiniportRequest;
 
     RtlZeroMemory(&DumpContext->Srb, sizeof(DumpContext->Srb));
     if (DumpContext->SrbExtension != NULL)
@@ -471,8 +469,26 @@ static NTSTATUS PortDumpSubmitOnce(_In_ PPORT_DUMP_CONTEXT DumpContext, _In_ UCH
     InterlockedExchange(&DumpContext->Completed, 0);
     KeMemoryBarrier();
 
-    if (!MiniportStartIo(&FdoExtension->Miniport, &DumpContext->Srb))
+    if (FdoExtension->Miniport.PortConfig.SrbType == SRB_TYPE_STORAGE_REQUEST_BLOCK)
+    {
+        Status = PortInitializeExtendedSrb(FdoExtension,
+                                          &DumpContext->Srb,
+                                          &DumpContext->SrbContext,
+                                          MiniportRequest);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        DumpContext->SrbContext.MiniportSrb = &MiniportRequest->Srb;
+        MiniportSrb = (PSCSI_REQUEST_BLOCK)&MiniportRequest->Srb;
+    }
+    else
+    {
+        MiniportSrb = &DumpContext->Srb;
+    }
+
+    if (!MiniportStartIo(&FdoExtension->Miniport, MiniportSrb))
+    {
         return STATUS_DEVICE_BUSY;
+    }
 
     for (Timeout = 0; Timeout < ROS_DUMP_POLL_ITERATIONS; Timeout++)
     {
@@ -630,6 +646,8 @@ NTSTATUS PortGetDumpInterface(_In_ PPDO_DEVICE_EXTENSION PdoExtension, _Out_ PRO
         DumpContext->SrbContext.Sgl = (PSTOR_SCATTER_GATHER_LIST)&DumpContext->Sgl;
         DumpContext->SrbContext.SglAllocationSize = sizeof(DumpContext->Sgl);
         DumpContext->SrbContext.SrbExtensionSize = SrbExtensionSize;
+        DumpContext->SrbContext.LegacySrb = &DumpContext->Srb;
+        DumpContext->SrbContext.FdoExtension = FdoExtension;
         DumpContext->Irp->Tail.Overlay.DriverContext[0] = &DumpContext->SrbContext;
         DumpContext->Irp->Tail.Overlay.DriverContext[2] = DumpContext;
         DumpContext->Irp->Tail.Overlay.DriverContext[3] = PORT_DUMP_IRP_MARKER;
@@ -675,19 +693,13 @@ C_ASSERT(FIELD_OFFSET(PORT_SRBEX_REQUEST, Address) == 96);
 C_ASSERT(FIELD_OFFSET(PORT_SRBEX_REQUEST, Scsi) == 108);
 #endif
 
-static NTSTATUS PortBuildExtendedSrb(_In_ PFDO_DEVICE_EXTENSION FdoExtension, _In_ PSCSI_REQUEST_BLOCK LegacySrb, _Inout_ PSTOR_SRB_CONTEXT SrbContext)
+static NTSTATUS PortInitializeExtendedSrb(_In_ PFDO_DEVICE_EXTENSION FdoExtension,
+                                          _In_ PSCSI_REQUEST_BLOCK LegacySrb,
+                                          _Inout_ PSTOR_SRB_CONTEXT SrbContext,
+                                          _Out_ PPORT_SRBEX_REQUEST Request)
 {
-    PPORT_SRBEX_REQUEST Request;
-
     if (LegacySrb->Function == SRB_FUNCTION_EXECUTE_SCSI && LegacySrb->CdbLength > sizeof(Request->Scsi.Cdb))
         return STATUS_INVALID_PARAMETER;
-
-    if (FdoExtension->RequestPoolsReady)
-        Request = ExAllocateFromNPagedLookasideList(&FdoExtension->MiniportSrbLookaside);
-    else
-        Request = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Request), TAG_SRB_CONTEXT);
-    if (Request == NULL)
-        return STATUS_INSUFFICIENT_RESOURCES;
 
     RtlZeroMemory(Request, sizeof(*Request));
     Request->Srb.Length = FIELD_OFFSET(STORAGE_REQUEST_BLOCK, Signature);
@@ -743,6 +755,31 @@ static NTSTATUS PortBuildExtendedSrb(_In_ PFDO_DEVICE_EXTENSION FdoExtension, _I
     else
     {
         Request->Srb.SrbLength = FIELD_OFFSET(PORT_SRBEX_REQUEST, Scsi);
+    }
+
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PortBuildExtendedSrb(_In_ PFDO_DEVICE_EXTENSION FdoExtension, _In_ PSCSI_REQUEST_BLOCK LegacySrb, _Inout_ PSTOR_SRB_CONTEXT SrbContext)
+{
+    PPORT_SRBEX_REQUEST Request;
+    NTSTATUS Status;
+
+    if (FdoExtension->RequestPoolsReady)
+        Request = ExAllocateFromNPagedLookasideList(&FdoExtension->MiniportSrbLookaside);
+    else
+        Request = ExAllocatePoolWithTag(NonPagedPool, sizeof(*Request), TAG_SRB_CONTEXT);
+    if (Request == NULL)
+        return STATUS_INSUFFICIENT_RESOURCES;
+
+    Status = PortInitializeExtendedSrb(FdoExtension, LegacySrb, SrbContext, Request);
+    if (!NT_SUCCESS(Status))
+    {
+        if (FdoExtension->RequestPoolsReady)
+            ExFreeToNPagedLookasideList(&FdoExtension->MiniportSrbLookaside, Request);
+        else
+            ExFreePoolWithTag(Request, TAG_SRB_CONTEXT);
+        return Status;
     }
 
     SrbContext->MiniportSrb = &Request->Srb;
