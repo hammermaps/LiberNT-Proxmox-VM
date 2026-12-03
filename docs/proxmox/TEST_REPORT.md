@@ -48,3 +48,48 @@ The Release ISO from this run (`2a4acddb…`) completed the full installation, t
 - Rebuilt the amd64 Proxmox ISOs and verified both generated SHA-256 files. Release: `597b0b989151513891856763cf0a27ca864b3a88fd306cac66b5a75cac706323` (520,067,072 bytes). Debug: `d0498bfb6f35149a30f654a4a3e7947a9a114b1437925c5de17e7d49c28d8ece` (608,006,144 bytes). The Release ISO contains the kernel tested above.
 - The Debug ISO started all four vCPUs and registered Program Manager in a 30-second KVM boot from CD without a storage test disk. The log shows `Vad != NULL` assertions in `ntos/mm/vm/vmops.c:1258`, so this run does not qualify as a clean Debug boot.
 - A separate crash-dump failure was observed after a debugger-induced single-step exception. Storport passed a dump request to `HwStartIo` without the scatter/gather data expected by VirtIO SCSI. The dump path needs a separate fix and validation.
+
+## Follow-up from 2026-12-02
+
+- Rebuilt the amd64 Debug and Release Proxmox ISOs and the amd64 Release kernel with `CCACHE_DISABLE=1`.
+- Updated the existing installed test disk offline with the Release kernel (SHA-256 `783f58c116a7ea9caf74aaa9c0c8c1c81da9bbacb8bdc3d5cc487998b1ca50e9`) and Storport (SHA-256 `e7ae41be99bd9584d4586feb8e55e8babff1f537df46d0c0896cec72ad4d1bb9`). The disk was not mounted by a VM during the update.
+- QEMU 6.2 KVM booted the installed VirtIO SCSI system with q35, OVMF, four vCPUs, 4096 MiB RAM, one SCSI request queue, an I/O thread, and an isolated user network. The desktop appeared. The monitor later reported CPU0 halted in the idle loop; this was the desktop idle state, not a boot stall.
+- In the guest, copied `C:\Windows\system32\ntoskrnl.exe` to `C:\kvmscsi.bin`; `fc /b` reported no differences. After normal guest shutdown, host-side SHA-256 values for both NTFS files matched the kernel hash above. `ntfsfix --no-action` and `qemu-img check` reported no errors.
+- The guest bound `Red Hat VirtIO Ethernet Adapter` and received `10.0.2.15/24` by DHCP, with DNS server `10.0.2.2`. `nslookup example.com` timed out while QEMU user networking was restricted. No TCP transfer was tested, and this result does not establish DNS behavior on Proxmox or an unrestricted network.
+- Rebuilt Debug ISO KVM boot still produced repeated `Vad != NULL` assertions at `ntos/mm/vm/vmops.c:1258`, then bugchecked with stop `0x23` after a GPF in `FsRtlpCheckOplockInternal` during a FastFAT create path. Debug boot remains failed and this follow-on fault is under investigation.
+- The Storport dump path constructs the extended SRB format used by the registered miniport. An initial direct `HwBuildIo` call was removed after tracing `KdpWriteCrashDump` through `KfRaiseIrql(HIGH_LEVEL)`: Microsoft documents `HwBuildIo` at `DISPATCH_LEVEL`. The VirtIO SCSI miniport now performs its own request preparation in `HwStartIo` when called above `DISPATCH_LEVEL`. This has not been exercised by a real crash dump and is not considered fixed yet.
+- `cppcheck` was run on the changed C files from a filtered amd64 Debug compile database. It reported parser errors in generated `ntiologc.h` and SDK `wtypes.h`; it reported no findings in the changed files. The raw Ninja compile database contains unescaped terminal control characters and unrelated missing generated entries, so the filtered database was used.
+- Still not run: fresh KVM installation, dedicated Proxmox hardware, a sustained storage stress run, TCP transfer, Windows 11 comparison, and a real crash-dump write/readback.
+
+## Follow-up after the Debug VAD assertion change, 2026-12-02
+
+- `MiSetVadNoChange` now asserts that a VAD exists when setting `NoChange=TRUE`; clearing `NoChange` tolerates an already absent VAD. The Debug ISO was rebuilt with this source.
+- The rebuilt Debug ISO (`cd7a8f2ad6d5880c2dbd443042619907b53f30616e9e6a8ce719f1a85caa65f7`) booted under QEMU 6.2 KVM with q35, OVMF, four vCPUs and 4096 MiB RAM. Program Manager registered, and the serial log had no `Vad != NULL` assertion or stop `0x23`. The captured screen showed the desktop. The previous `FsRtlpCheckOplockInternal` GPF did not recur; its root cause is not established.
+- amd64 Release, i386 Release, and arm64 Release kernel targets rebuilt successfully after the MM change. The Release ISO was rebuilt and its SHA-256 is `5271929ef4ab9c4697bd3307e0ff68eee4252787ad62c66045fe0d3c1334832f` (520,067,072 bytes). Its current kernel SHA-256 is `3ea71512657cc9c6f9a1985f4016085053ada50ae90b24621832d5f4cfce6cd0`; this exact kernel was not boot-tested.
+
+## Follow-up after Storport dump-path review, 2026-12-02
+
+- Storport and VirtIO SCSI built for amd64 Debug and Release. Storport also built for i386 Release and arm64 Release; this build configuration has no i386 or arm64 `vioscsi` target.
+- Rebuilt Debug and Release Proxmox ISOs. Release SHA-256: `d0dc78c224eaf508f569ce8eb5e0123b2ae033c3ab9229c3872e95fd6b19517c`; Debug SHA-256: `e5e266fde1e710665d9d4b250bd74c7a6034e7c71ccbecf5fafa15544d42267e`.
+- The Release ISO booted under QEMU 6.2 KVM with q35, OVMF, four vCPUs, 4096 MiB RAM, the existing VirtIO SCSI test disk, and restricted user networking. The screenshot showed the desktop. `qemu-img check` found no errors in the test disk. This confirms the ordinary ISO boot path only.
+- Source review found the earlier direct `HwBuildIo` call would run at `HIGH_LEVEL`: `ntos/ke/crash.c` raises to `HIGH_LEVEL` before calling `KdpWriteCrashDump`, while Microsoft's `HW_BUILDIO` contract specifies `DISPATCH_LEVEL`. The code now routes dump-mode request preparation through the VirtIO miniport's `HwStartIo` path. The current dump-mode branch and crash-dump write/readback remain untested; a real bugcheck dump test is still required.
+- IRQL reference: [Microsoft `HW_BUILDIO` contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nc-storport-hw_buildio) and [crash dump miniport restrictions](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/restrictions-on-miniport-drivers-that-manage-the-boot-drive).
+- Remaining: fresh KVM installation, dedicated Proxmox VM, sustained storage stress, TCP transfer, Windows 11 comparison, and crash-dump write/readback. Artifact license review and independent rebuild are also open.
+
+## Follow-up after master update and KVM checks, 2026-12-02
+
+- Merged fetched `origin/master` at `2ff5d16d56ecf3df152f9ca308729ca3170f52ac` into the feature branch. Its `MiSetVadNoChange` implementation treats a missing VAD as a benign no-op; the earlier assertion-based build and run above predate this merged source.
+- Booted the existing installed amd64 test disk with QEMU 6.2 KVM, q35, OVMF, four vCPUs, 2048 MiB RAM, VirtIO SCSI and a restricted user network. The desktop appeared. The attached raw apps disk did not become a guest volume, so the crash-test utility was copied offline to the existing test disk.
+- Started the user-mode `NtRaiseHardError` trigger from `C:\dumpbug.exe`. The screen showed VirtIO SCSI `WRITE` and `SYNCHRONIZE_CACHE` activity during the stop. After a subsequent boot, no `MEMORY.DMP` or minidump was present, so dump creation and readback did not pass.
+- `ntfsfix --no-action` processed the test NTFS volume successfully, and `qemu-img check` found no QCOW2 errors after the run. These checks do not prove crash-dump integrity.
+- Booted the Release ISO and opened Setup on a blank 32 GiB VirtIO SCSI disk. Setup enumerated the target and displayed its system-partition confirmation. The disk remained blank (`17 KiB` QCOW2 allocation), so a fresh KVM installation was not completed.
+- These KVM artifacts were built before the master merge. Rebuild and rerun against the merged source before treating them as validation of the updated branch.
+
+## Follow-up after rebuild and KVM installation attempt, 2026-12-02
+
+- Rebuilt the amd64 Release ISO with `CCACHE_DISABLE=1 ninja -C output-Clang-amd64-release liberntiso`. SHA-256: `f2e7953f9544f32aaf2e14fc28ba0b9012febda6547d73fc00cf5e9dcf6de359`.
+- Rebuilt `ntoskrnl` and `storport` in the existing i386 Release and arm64 Release build directories with `CCACHE_DISABLE=1`. Both completed successfully; the amd64 ISO build above includes the Release kernel and storage components.
+- Booted the rebuilt Release ISO under QEMU KVM with q35, OVMF, four vCPUs, 2048 MiB RAM, VirtIO SCSI and the existing 32 GiB QCOW2 test disk. Setup launched from `d:\amd64\libernt.exe` and enumerated Drive 0 as a 32 GiB SAS/GPT disk. Its ready-to-install summary specified a 100 MiB FAT32 system partition and a 31.9 GiB NTFS target partition.
+- Confirmed the setup agreement and started file copying; the screen showed `Copying gdi32.dll`. The `vm_monitor.py` run used the required `--timeout 30 --stall 6` limits and stopped before setup completed. QEMU reported no VM error; this is an installation-in-progress result, not a completed installation or boot test.
+- After the run, `qemu-img check` reported no image errors. The test disk contains 67.3 MiB of allocated data. A QEMU `savevm` checkpoint was unavailable because the writable OVMF `pflash1` device does not support snapshots, so installation could not be resumed across monitor runs.
+- Still not verified: completion of file copy, finalization/reboot, and boot from the newly installed disk.
