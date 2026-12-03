@@ -419,6 +419,7 @@ static NTSTATUS PortDumpSubmitOnce(_In_ PPORT_DUMP_CONTEXT DumpContext, _In_ UCH
 {
     PFDO_DEVICE_EXTENSION FdoExtension;
     PPORT_SRBEX_REQUEST MiniportRequest;
+    PSCSI_REQUEST_BLOCK MiniportSrb;
     NTSTATUS Status;
     ULONG64 BlockAddress;
     ULONG BlockCount;
@@ -468,15 +469,23 @@ static NTSTATUS PortDumpSubmitOnce(_In_ PPORT_DUMP_CONTEXT DumpContext, _In_ UCH
     InterlockedExchange(&DumpContext->Completed, 0);
     KeMemoryBarrier();
 
-    Status = PortInitializeExtendedSrb(FdoExtension,
-                                      &DumpContext->Srb,
-                                      &DumpContext->SrbContext,
-                                      MiniportRequest);
-    if (!NT_SUCCESS(Status))
-        return Status;
-    DumpContext->SrbContext.MiniportSrb = &MiniportRequest->Srb;
+    if (FdoExtension->Miniport.PortConfig.SrbType == SRB_TYPE_STORAGE_REQUEST_BLOCK)
+    {
+        Status = PortInitializeExtendedSrb(FdoExtension,
+                                          &DumpContext->Srb,
+                                          &DumpContext->SrbContext,
+                                          MiniportRequest);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        DumpContext->SrbContext.MiniportSrb = &MiniportRequest->Srb;
+        MiniportSrb = (PSCSI_REQUEST_BLOCK)&MiniportRequest->Srb;
+    }
+    else
+    {
+        MiniportSrb = &DumpContext->Srb;
+    }
 
-    if (!MiniportStartIo(&FdoExtension->Miniport, (PSCSI_REQUEST_BLOCK)&MiniportRequest->Srb))
+    if (!MiniportStartIo(&FdoExtension->Miniport, MiniportSrb))
     {
         return STATUS_DEVICE_BUSY;
     }

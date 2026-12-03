@@ -1327,7 +1327,11 @@ VioScsiBuildIo(IN PVOID DeviceExtension, IN PSCSI_REQUEST_BLOCK Srb)
     cmd->req.cmd.task_attr = VIRTIO_SCSI_S_SIMPLE;
     cmd->req.cmd.prio = 0;
     cmd->req.cmd.crn = 0;
-    if (cdb != NULL)
+    if ((SRB_FUNCTION(Srb) == SRB_FUNCTION_FLUSH) || (SRB_FUNCTION(Srb) == SRB_FUNCTION_SHUTDOWN))
+    {
+        cmd->req.cmd.cdb[0] = SCSIOP_SYNCHRONIZE_CACHE;
+    }
+    else if (cdb != NULL)
     {
         RtlCopyMemory(cmd->req.cmd.cdb, cdb, min(VIRTIO_SCSI_CDB_SIZE, SRB_CDB_LENGTH(Srb)));
     }
