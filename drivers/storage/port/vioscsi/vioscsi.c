@@ -781,7 +781,15 @@ VioScsiHwReinitialize(IN PVOID DeviceExtension)
 BOOLEAN
 VioScsiStartIo(IN PVOID DeviceExtension, IN PSCSI_REQUEST_BLOCK Srb)
 {
+    PADAPTER_EXTENSION adaptExt = (PADAPTER_EXTENSION)DeviceExtension;
+
     ENTER_FN_SRB();
+    if ((adaptExt->dump_mode || (KeGetCurrentIrql() > DISPATCH_LEVEL)) &&
+        !VioScsiBuildIo(DeviceExtension, Srb))
+    {
+        EXIT_FN_SRB();
+        return TRUE;
+    }
     if (PreProcessRequest(DeviceExtension, (PSRB_TYPE)Srb))
     {
         CompleteRequest(DeviceExtension, (PSRB_TYPE)Srb);

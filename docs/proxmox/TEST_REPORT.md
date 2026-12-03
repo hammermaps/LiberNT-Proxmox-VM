@@ -93,3 +93,30 @@ The Release ISO from this run (`2a4acddb…`) completed the full installation, t
 - Confirmed the setup agreement and started file copying; the screen showed `Copying gdi32.dll`. The `vm_monitor.py` run used the required `--timeout 30 --stall 6` limits and stopped before setup completed. QEMU reported no VM error; this is an installation-in-progress result, not a completed installation or boot test.
 - After the run, `qemu-img check` reported no image errors. The test disk contains 67.3 MiB of allocated data. A QEMU `savevm` checkpoint was unavailable because the writable OVMF `pflash1` device does not support snapshots, so installation could not be resumed across monitor runs.
 - Still not verified: completion of file copy, finalization/reboot, and boot from the newly installed disk.
+
+## Follow-up after Release ISO refresh, 2026-12-03
+
+- Rebuilt `LiberNT-Proxmox-amd64.iso` from the existing Release build tree with `CCACHE_DISABLE=1`. SHA-256: `8b9ac17c7facd9fd357ee4c4f93340831c1dd2be8a56ec2f58f2db955e043454` (616953856 bytes). Manifest commit: `8f17c8943992c8f1451d0bc0f9d83d5bc1142be8`; `source_dirty=true`.
+- Booted this exact ISO with QEMU 6.2 KVM, q35, OVMF, four vCPUs, 4096 MiB RAM, restricted user networking, the existing 32 GiB `proxmox-test.qcow2` attached through one-queue VirtIO SCSI with an I/O thread, and the fixed raw apps image read-only. The screen reached the live desktop. At the 30-second monitor limit CPU0 was halted in the idle loop (`HLT=1`); this was not a boot stall.
+- The serial log stopped at EFI boot progress and contained no guest SCSI enumeration. No Setup disk list or installer completion was observed, so current-artifact SCSI enumeration and a fresh installation remain unverified. The test QCOW2 remained 161742848 bytes with its prior timestamp; after QEMU exited, `qemu-img check` reported no image errors.
+- The build and desktop boot validate the artifact and ordinary ISO boot only. They do not validate installation, installed-disk boot, the Storport target-scan fix, or crash-dump write/readback.
+
+## Follow-up crash-dump test, 2026-12-03
+
+- The existing installed-system test disk contains `C:\dumpbug.exe`. Before testing, its `ntoskrnl.exe`, `storport.sys`, `vioscsi.sys`, and `kdcom.dll` were replaced with the current amd64 Release build; their on-disk SHA-256 values matched the build outputs. The `kdcom.dll` update was required because the current kernel imports `KdQueryDebugLink`, which the disk's older copy did not export.
+- Booted the installed disk with QEMU 6.2 KVM, q35, OVMF, four vCPUs, one-queue VirtIO SCSI with an I/O thread, and the required `vm_monitor.py --timeout 30 --stall 6`. QMP keyboard attempts tried to invoke the existing dump trigger; VirtIO SCSI WRITE activity appeared on screen, but no trigger launch or bugcheck was confirmed. A second diagnostic run used 1024 MiB RAM; the reference-profile run used 4096 MiB.
+- After a subsequent 4096 MiB boot, no `MEMORY.DMP` or other `.dmp` file was present. The VM returned to the idle desktop, `ntfsfix --no-action` processed the NTFS volume successfully, and `qemu-img check` reported no image errors.
+- Result at the time: crash-dump write/readback was not validated. The monitor timed out at 30 seconds, but the trigger was not confirmed, so no conclusion about dump duration or storage behavior could be drawn. The SCSI writes alone are not evidence of a dump; this remains open.
+
+## Investigation of the absent dump, 2026-12-03
+
+- The on-disk `dumpbug.exe` hash matches the inspected test binary. It first enables `SeShutdownPrivilege`, then calls `NtRaiseHardError`; a privilege failure only displays an error dialog and does not bugcheck.
+- QMP screenshots show the earlier input did not reliably submit the trigger: the fast attempt entered only `c:\dum`, and later attempts left the command in the Task Manager dialog or sent input while the VM was still at the UEFI screen. The desktop remained idle (`CPU0 HLT=1`); no bugcheck was confirmed. `lastboot.log` and `prevboot.log` also retain timestamps from 2026-12-01.
+- Therefore the earlier SCSI writes cannot be attributed to crash dumping, and the 30-second limit was not shown to be the cause. The VirtIO dump path has not yet been exercised, so these runs establish neither a Storport/VirtIO failure nor a pass. A valid run must confirm that `dumpbug.exe` starts, passes its privilege check, and reaches a bugcheck before interpreting dump I/O.
+
+## Follow-up crash-dump trigger, 2026-12-03
+
+- Opened Task Manager's file picker, navigated to `C:\`, selected the on-disk `dumpbug.exe`, and started it. The launch dialog closed and the guest entered the kernel crash path; the display then showed repeated Storport/VioSCSI `SCSIOP_WRITE` activity. This confirms the crash-dump storage path was reached, unlike the earlier keyboard-only attempts.
+- Ran the current amd64 Release kernel, Storport and VioSCSI on the existing installed disk under QEMU 6.2 KVM, q35/OVMF, 4 vCPUs and 4096 MiB RAM. The dump remained active for over eight minutes without reaching a completion/reboot screen. I stopped the VM after the run made only slow incremental disk writes; this does not establish a driver failure by itself.
+- After stopping QEMU, `qemu-img check` reported no image errors; `ntfsfix --no-action` processed the NTFS partition successfully. A read-only mount of the system partition found no `MEMORY.DMP` or other `.dmp` file. The QCOW2 grew from 693698560 to 752943104 bytes during the run, but no complete dump was available for validation or readback.
+- Result: dump-path entry and VirtIO SCSI writes are confirmed; successful dump completion and readback are still unverified. A lower-memory diagnostic run or a faster dump-write path is needed to finish the end-to-end check.
