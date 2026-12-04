@@ -269,6 +269,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/IoPciExpressInterfaces.c
     ntos_io/IoPciEnumeration.c
     ntos_io/IoPciBridgeWindow.c
+    ntos_io/IoPciMaxPayload.c
     ntos_io/IoPciRom.c
     ntos_io/IoStackLimits.c
     ntos_io/IoVpb.c
@@ -281,6 +282,7 @@ list(APPEND KMTEST_DRV_SOURCE
     ntos_io/ZwWriteFileAppend.c
     ntos_kd/KdBootLog.c
     ntos_kd/KdBreakContinue.c
+    ntos_kd/KdFreezeThaw.c
     ntos_kd/KdTimeSlipEvent.c
     ntos_kd/KdbCliCommands.c
     ntos_kd/KdbContextCommands.c

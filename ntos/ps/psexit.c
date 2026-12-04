@@ -328,7 +328,9 @@ PspExitThread(
     Teb = Thread->Tcb.Teb;
     if (Teb != NULL)
     {
-        if (!LastThread && Process->HasAddressSpace)
+        /* The last thread's stack and TEB went with the address space PspExitProcess cleaned */
+        /* A thread the process exit ended keeps them for the DLL_PROCESS_DETACH code that still reaches them */
+        if (!LastThread && !Process->ProcessExiting)
         {
             PspReleaseUserStack(Teb);
             MmDeleteTeb(Process, Teb);
