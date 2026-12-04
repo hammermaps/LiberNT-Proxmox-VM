@@ -1,0 +1,22 @@
+[Unit]
+Description=LiberNT update repository server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=libernt-update
+Group=libernt-update
+EnvironmentFile=/etc/libernt-update-server.env
+WorkingDirectory=/opt/libernt-update-server
+ExecStart=/opt/dotnet-10/dotnet /opt/libernt-update-server/LiberNT.Update.Server.dll
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
