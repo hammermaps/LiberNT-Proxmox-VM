@@ -26,9 +26,12 @@ Status: storage install passes in QEMU TCG. The installed system passes boot, bo
 
 ## Milestone 2: QEMU Guest Agent
 
-Status: blocked on VirtIO serial transport and guest-agent implementation.
+Status: VirtIO serial transport is implemented for the amd64 Proxmox profile and passed a QEMU KVM boot/device-discovery check. The guest-agent service is not implemented.
 
-- Implement and test the `org.qemu.guest_agent.0` transport before advertising agent commands.
+The component boundary and RPC allowlist are documented in [GUEST-AGENT-ARCHITECTURE.md](GUEST-AGENT-ARCHITECTURE.md). The Proxmox image now includes `vioserial.sys` and its INF, and the system hive registers the driver. QEMU announced `org.qemu.guest_agent.0`, which the driver discovered during boot. No QEMU Guest Agent service or byte-stream RPC test exists yet.
+
+- Test bidirectional byte-stream I/O on `org.qemu.guest_agent.0` with a guest client before advertising agent commands.
+- Implement and package the Guest Agent service for the Proxmox profile only.
 - Add ping, IP query, shutdown and reboot with explicit rejection of unsupported RPCs.
 - Keep freeze/thaw unavailable until backup consistency has been demonstrated.
 

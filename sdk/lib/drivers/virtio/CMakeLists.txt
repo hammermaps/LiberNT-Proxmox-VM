@@ -19,3 +19,7 @@ endif()
 if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
     target_compile_options(virtio PRIVATE -Wno-pragma-pack)
 endif()
+
+if(LNTCONFIG_PROFILE MATCHES "^proxmox-amd64(-debug)?$")
+    add_subdirectory(wdf)
+endif()

@@ -1,0 +1,43 @@
+[Version]
+Signature="$Windows NT$"
+Class=System
+ClassGuid={4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/03/2026,1.0.0.0
+
+[Manufacturer]
+%Provider%=Devices,NTamd64
+
+[Devices.NTamd64]
+%DeviceDesc%=Install,PCI\VEN_1AF4&DEV_1003
+%DeviceDesc%=Install,PCI\VEN_1AF4&DEV_1043
+
+[Install.NT]
+CopyFiles=DriverFiles
+
+[DriverFiles]
+vioserial.sys
+
+[Install.NT.Services]
+AddService=vioserial,0x00000002,ServiceInstall
+
+[ServiceInstall]
+DisplayName=%ServiceDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\vioserial.sys
+
+[Install.NT.Wdf]
+KmdfService=vioserial,WdfSection
+
+[WdfSection]
+KmdfLibraryVersion=1.33
+
+[DestinationDirs]
+DriverFiles=12
+
+[Strings]
+Provider="LiberNT"
+DeviceDesc="VirtIO Serial Device"
+ServiceDesc="VirtIO Serial Driver"
