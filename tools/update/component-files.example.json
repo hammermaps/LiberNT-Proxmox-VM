@@ -1,0 +1,8 @@
+{
+  "files": [
+    {
+      "source": "bin/example.dll",
+      "path": "Windows/System32/example.dll"
+    }
+  ]
+}
