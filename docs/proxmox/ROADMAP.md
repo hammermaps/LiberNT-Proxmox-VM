@@ -26,13 +26,13 @@ Status: storage install passes in QEMU TCG. The installed system passes boot, bo
 
 ## Milestone 2: QEMU Guest Agent
 
-Status: VirtIO serial transport is implemented for the amd64 Proxmox profile and passed a QEMU KVM boot/device-discovery check. The guest-agent service is not implemented.
+Status: The service executable compiles for amd64. Proxmox-only staging and automatic-start registration are configured; a complete ISO package build and all guest runtime checks remain open.
 
-The component boundary and RPC allowlist are documented in [GUEST-AGENT-ARCHITECTURE.md](GUEST-AGENT-ARCHITECTURE.md). The Proxmox image now includes `vioserial.sys` and its INF, and the system hive registers the driver. QEMU announced `org.qemu.guest_agent.0`, which the driver discovered during boot. No QEMU Guest Agent service or byte-stream RPC test exists yet.
+The component boundary and RPC allowlist are documented in [GUEST-AGENT-ARCHITECTURE.md](GUEST-AGENT-ARCHITECTURE.md). The Proxmox image includes `vioserial.sys` and its INF, and the system hive registers the driver. QEMU announced `org.qemu.guest_agent.0`, which the driver discovered during boot. The service handles delimited synchronization, ping, agent info, IP enumeration, shutdown, and reboot. Bidirectional byte-stream and RPC checks remain open.
 
-- Test bidirectional byte-stream I/O on `org.qemu.guest_agent.0` with a guest client before advertising agent commands.
-- Implement and package the Guest Agent service for the Proxmox profile only.
-- Add ping, IP query, shutdown and reboot with explicit rejection of unsupported RPCs.
+- Build the Proxmox Debug and Release images and confirm the service is absent from generic images.
+- Test bidirectional byte-stream I/O on `org.qemu.guest_agent.0` with a guest client.
+- Test ping, IP query, shutdown and reboot through QEMU Guest Agent/QMP with explicit rejection of unsupported RPCs.
 - Keep freeze/thaw unavailable until backup consistency has been demonstrated.
 
 ## Milestone 3: remote desktop

@@ -1,0 +1,8 @@
+[AddReg]
+HKLM,"SYSTEM\CurrentControlSet\Services\QemuGuestAgent","DisplayName",0x00000000,"QEMU Guest Agent"
+HKLM,"SYSTEM\CurrentControlSet\Services\QemuGuestAgent","Description",0x00000000,"QEMU guest management service over VirtIO Serial."
+HKLM,"SYSTEM\CurrentControlSet\Services\QemuGuestAgent","ErrorControl",0x00010001,0x00000001
+HKLM,"SYSTEM\CurrentControlSet\Services\QemuGuestAgent","ImagePath",0x00020000,"%SystemRoot%\system32\qemuga.exe"
+HKLM,"SYSTEM\CurrentControlSet\Services\QemuGuestAgent","ObjectName",0x00000000,"LocalSystem"
+HKLM,"SYSTEM\CurrentControlSet\Services\QemuGuestAgent","Start",0x00010001,0x00000002
+HKLM,"SYSTEM\CurrentControlSet\Services\QemuGuestAgent","Type",0x00010001,0x00000010
