@@ -652,7 +652,7 @@ std::string ServiceTime(LONGLONG seconds)
     FILETIME fileTime;
     ULARGE_INTEGER value;
     SYSTEMTIME time;
-    char text[32];
+    char text[40];
 
     GetSystemTimeAsFileTime(&fileTime);
     value.LowPart = fileTime.dwLowDateTime;
@@ -685,14 +685,16 @@ std::string DeviceAttributes()
 {
     SystemTarget system = CurrentSystem();
     DWORD revision = 0, size = sizeof(revision);
+    char version[48];
 
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion", L"UBR",
                      RRF_RT_REG_DWORD, NULL, &revision, &size) != ERROR_SUCCESS)
     {
         revision = 0;
     }
-    return "E:OSVersion=" + std::to_string(system.Major) + "." + std::to_string(system.Minor) + "." +
-           std::to_string(system.Build) + "." + std::to_string(revision) +
+    snprintf(version, sizeof(version), "%lu.%lu.%lu.%lu", system.Major, system.Minor, system.Build,
+             (ULONG)revision);
+    return std::string("E:OSVersion=") + version +
            "&OSArchitecture=" + Utf8(NativeArchitecture()) +
            "&InstallationType=" + (system.Server ? "Server" : "Client") + "&";
 }
@@ -824,7 +826,7 @@ std::wstring ServiceDate(const std::string &date)
 
     if (sscanf(date.c_str(), "%u-%u-%u", &year, &month, &day) != 3)
         return std::wstring();
-    return std::to_wstring(month) + L"/" + std::to_wstring(day) + L"/" + std::to_wstring(year);
+    return NumberText(month) + L"/" + NumberText(day) + L"/" + NumberText(year);
 }
 
 }
@@ -1165,9 +1167,9 @@ bool SupportsHardwareIds(const CatalogUpdate &update, const std::vector<std::wst
     if (update.HardwareIds.size() < ListedHardwareIds)
         return false;
     maker = BuildMaker(update);
-    if (!maker.empty() && std::none_of(ids.begin(), ids.end(), [&maker](const std::wstring &id) {
+    if (!maker.empty() && std::find_if(ids.begin(), ids.end(), [&maker](const std::wstring &id) {
             return SubsystemVendor(id) == maker;
-        }))
+        }) == ids.end())
     {
         return false;
     }
@@ -1590,7 +1592,7 @@ DWORD Catalog::QueryOffers(SearchPlan &plan)
         plan.Supported = true;
         plan.Updates.push_back(offer);
     }
-    Trace(L"scan: " + name + L": Windows Update offers " + std::to_wstring(plan.Updates.size()) + L" update(s)");
+    Trace(L"scan: " + name + L": Windows Update offers " + NumberText(plan.Updates.size()) + L" update(s)");
     return ERROR_SUCCESS;
 }
 
@@ -1789,12 +1791,12 @@ DWORD Catalog::QueryAllDetails(std::vector<CatalogUpdate> &updates)
 DWORD Catalog::Finish(SearchPlan &plan) const
 {
     std::wstring device = plan.Ids.empty() ? std::wstring() : plan.Ids.front();
-    std::wstring skipped = plan.OtherMakers ? L", " + std::to_wstring(plan.OtherMakers) +
+    std::wstring skipped = plan.OtherMakers ? L", " + NumberText(plan.OtherMakers) +
                                                   L" other maker's build(s) of the chip skipped"
                                             : std::wstring();
 
     if (plan.Unfit)
-        skipped += L", " + std::to_wstring(plan.Unfit) + L" update(s) already found without a driver for it skipped";
+        skipped += L", " + NumberText(plan.Unfit) + L" update(s) already found without a driver for it skipped";
 
     plan.Complete = true;
     if (!plan.Updates.empty())
@@ -1802,10 +1804,10 @@ DWORD Catalog::Finish(SearchPlan &plan) const
         RankUpdates(plan.Updates);
         const CatalogUpdate &best = plan.Updates.front();
 
-        Trace(L"scan: " + device + L": " + std::to_wstring(plan.Updates.size()) + L" update(s) fit" + skipped +
+        Trace(L"scan: " + device + L": " + NumberText(plan.Updates.size()) + L" update(s) fit" + skipped +
               L"; best " + best.Title + L" " + best.Version + L", update " + best.Id +
               (best.Match ? L", lists " + plan.Ids[plan.Ids.size() - best.Match]
-                          : L", lists only the chip (list cut at " + std::to_wstring(best.HardwareIds.size()) +
+                          : L", lists only the chip (list cut at " + NumberText(best.HardwareIds.size()) +
                                 L" IDs)"));
         plan.Error = ERROR_SUCCESS;
         return plan.Error;
