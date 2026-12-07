@@ -45,6 +45,7 @@ list(APPEND SOURCE
     CreateIconFromResourceEx.c
     CoveredWindow.c
     CreateWindowEx.c
+    CreateWindowThreadExit.c
     CrossThreadChildDestroy.c
     CrossThreadWindowPos.c
     DeferWindowPos.c
@@ -71,6 +72,7 @@ list(APPEND SOURCE
     EnableScrollBar.c
     EnumDisplaySettings.c
     ForegroundAfterHide.c
+    ForegroundConsoleMessageBox.c
     ForegroundHideLaunch.c
     ForegroundRetake.c
     ForegroundRight.c
@@ -83,6 +85,7 @@ list(APPEND SOURCE
     RetainedDCResize.c
     WindowRegionDC.c
     GetIconInfo.c
+    GetKeyboardLayoutName.c
     GetKeyState.c
     GetMessageTime.c
     GetPeekMessage.c
@@ -117,6 +120,7 @@ list(APPEND SOURCE
     MenuUI.c
     MenuItemData.c
     MenuBarBackground.c
+    MenuWindowBarInfo.c
     MessageStateAnalyzer.c
     MultiMonitor.c
     MinimizedPosition.c
