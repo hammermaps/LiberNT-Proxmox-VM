@@ -497,7 +497,7 @@ static BOOL AnswerBusySession(DESKTOP_CONTEXT *ctx)
 static BOOL ProbeOpenH264(void)
 {
     BOOL enabled = OpenH264Enabled(), loaded = enabled && OpenH264Load() != NULL;
-    if (enabled && !loaded) Log("OpenH264 is turned on, but its library is not Cisco's binary");
+    if (enabled && !loaded) Log("OpenH264 is enabled, but its bundled library could not be loaded");
     return loaded;
 }
 

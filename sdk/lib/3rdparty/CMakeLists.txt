@@ -35,6 +35,7 @@ add_subdirectory(lwext4)
 if(ENABLE_RDPSERVER AND RDPSERVER_FROM_SOURCE)
     add_subdirectory(bzip2)
     add_subdirectory(openssl)
+    add_subdirectory(openh264)
     add_subdirectory(freerdp)
     set(_rdpserver_payload "${CMAKE_BINARY_DIR}/libernt-rdpserver-${ARCH}-${CMAKE_C_COMPILER_ID}.zip")
     set(_rdpserver_payload_libraries)
@@ -49,11 +50,12 @@ if(ENABLE_RDPSERVER AND RDPSERVER_FROM_SOURCE)
             "-DARCH=${ARCH}"
             "-DCOMPILER=${CMAKE_C_COMPILER_ID}"
             "-DAR=${CMAKE_AR}"
+            "-DOPENH264_DLL=$<TARGET_FILE:openh264>"
             "-DLIBRARIES=${_rdpserver_payload_libraries}"
-            "-DINCLUDES=$<JOIN:$<TARGET_PROPERTY:libcrypto,INTERFACE_INCLUDE_DIRECTORIES>,|>|$<JOIN:$<TARGET_PROPERTY:winpr,INTERFACE_INCLUDE_DIRECTORIES>,|>|$<JOIN:$<TARGET_PROPERTY:bzip2,INTERFACE_INCLUDE_DIRECTORIES>,|>"
-            "-DLICENSES=FreeRDP-LICENSE=${REACTOS_SOURCE_DIR}/submodules/freerdp/LICENSE|OpenSSL-LICENSE=${REACTOS_SOURCE_DIR}/submodules/openssl/LICENSE.txt|bzip2-LICENSE=${REACTOS_SOURCE_DIR}/submodules/bzip2/LICENSE"
+            "-DINCLUDES=$<JOIN:$<TARGET_PROPERTY:libcrypto,INTERFACE_INCLUDE_DIRECTORIES>,|>|$<JOIN:$<TARGET_PROPERTY:winpr,INTERFACE_INCLUDE_DIRECTORIES>,|>|$<JOIN:$<TARGET_PROPERTY:bzip2,INTERFACE_INCLUDE_DIRECTORIES>,|>|${REACTOS_SOURCE_DIR}/submodules/openh264/codec/api"
+            "-DLICENSES=FreeRDP-LICENSE=${REACTOS_SOURCE_DIR}/submodules/freerdp/LICENSE|OpenSSL-LICENSE=${REACTOS_SOURCE_DIR}/submodules/openssl/LICENSE.txt|bzip2-LICENSE=${REACTOS_SOURCE_DIR}/submodules/bzip2/LICENSE|OpenH264-LICENSE=${REACTOS_SOURCE_DIR}/submodules/openh264/LICENSE"
             -P "${REACTOS_SOURCE_DIR}/submodules/rdpserver-payload-pack.cmake"
-        DEPENDS libcrypto libssl winpr freerdp freerdp-server bzip2 "${REACTOS_SOURCE_DIR}/submodules/rdpserver-payload-pack.cmake"
+        DEPENDS libcrypto libssl winpr freerdp freerdp-server bzip2 openh264 "${REACTOS_SOURCE_DIR}/submodules/rdpserver-payload-pack.cmake"
         VERBATIM)
     add_custom_target(rdpserver_payload DEPENDS "${_rdpserver_payload}")
 endif()

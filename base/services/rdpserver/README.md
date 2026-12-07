@@ -13,24 +13,27 @@ carries authenticated file transfers to a configured local directory.
 ## Building
 
 `-DENABLE_RDPSERVER=ON` (*Submodules > Remote Desktop server* in lntconfig)
-builds the server; it is off by default. It links statically against FreeRDP
+builds the server. The Proxmox profile enables it and builds from source. It links statically against FreeRDP
 3.32.0 (WinPR, the core library and the server with the `drdynvc` and `rdpdr`
 channels) and OpenSSL 3.5.4 (without assembler and with the legacy provider
 built in for NTLM):
 
-- With `-DRDPSERVER_FROM_SOURCE=ON`, configure.sh checks out the `freerdp` and
-  `openssl` feeds, and `sdk/lib/3rdparty/freerdp` and
-  `sdk/lib/3rdparty/openssl` build them. The `rdpserver_payload` target then
-  packs the libraries, their headers and licenses into
+- With `-DRDPSERVER_FROM_SOURCE=ON`, configure.sh checks out the `freerdp`,
+  `openh264` and `openssl` feeds. The build compiles OpenH264 v2.6.0 into
+  `openh264.dll` and ships it with the server; the `rdpserver_payload` target
+  packs that codec together with the libraries, headers and licenses into
   `libernt-rdpserver-<arch>-<compiler>.zip`.
 - Otherwise the libraries come from such a payload: the release asset named in
   `submodules/rdpserver-payload.cmake`, or a local one given with
   `-DRDPSERVER_PAYLOAD=/path/to/payload.zip`. Without either, the server is
   left out.
 
-The images then carry a single `%SystemRoot%\system32\rdpserver\rdpserver.exe`,
-its `rdpserver.ini`, the automatic `LiberNTRDPServer` service and the FreeRDP
-and OpenSSL licenses in `licenses`.
+The images then carry `%SystemRoot%\system32\rdpserver\rdpserver.exe`,
+`openh264.dll`, its `rdpserver.ini`, the automatic `LiberNTRDPServer` service
+and FreeRDP, OpenSSL and OpenH264 license files in `licenses`. H.264 is enabled
+by default and can be disabled at *Settings > System > Remote Desktop*. The
+OpenH264 BSD license does not grant H.264 patent rights; the product
+distributor is responsible for any patent licensing required for its use.
 
 The service (`rdpserver.exe /service [ini]`) runs in session 0, which has no
 interactive desktop. While `fDenyTSConnections` under
@@ -59,8 +62,8 @@ can open; each side checks that the other end is the process it expects. A new
 connection of the same user replaces the one already connected; the agent
 leaves the display when the last connection of its session ends. A session the
 service started ends when its user signs out or when the service stops.
-*Settings > System > Remote Desktop* sets the value, and it is 1 on a new
-installation, as on Windows 11. The agent follows the desktop that receives
+*Settings > System > Remote Desktop* sets the value, and it is 0 on a new
+installation. The agent follows the desktop that receives
 input, so a client sees and drives the logon screen and the lock screen as well
 as the user's desktop. Started by hand, the server needs a controller
 configuration (see below).

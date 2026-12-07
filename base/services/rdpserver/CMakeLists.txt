@@ -4,6 +4,7 @@
 # COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif193@gmail.com>
 
 if(RDPSERVER_FROM_SOURCE)
+    add_cd_file(TARGET openh264 DESTINATION reactos/system32/rdpserver FOR all)
     set(_rdpserver_freerdp_license "${REACTOS_SOURCE_DIR}/submodules/freerdp/LICENSE")
     set(_rdpserver_openssl_license "${REACTOS_SOURCE_DIR}/submodules/openssl/LICENSE.txt")
 else()
@@ -13,6 +14,7 @@ else()
     endif()
     set(_rdpserver_freerdp_license "${RDPSERVER_PAYLOAD_ROOT}/licenses/FreeRDP-LICENSE")
     set(_rdpserver_openssl_license "${RDPSERVER_PAYLOAD_ROOT}/licenses/OpenSSL-LICENSE")
+    add_cd_file(FILE ${RDPSERVER_OPENH264_DLL} DESTINATION reactos/system32/rdpserver NAME_ON_CD openh264.dll FOR all)
 endif()
 
 add_executable(rdpserver rdpserver.c agent.c broker.c desktop.c transfer.c gfx.c clearenc.c framemove.c experience.c videodetect.c openh264.c secret.c tilekey.c gfxcaps.c sessionstate.c)

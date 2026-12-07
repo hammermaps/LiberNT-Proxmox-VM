@@ -4,6 +4,9 @@
 # COPYRIGHT:   Copyright 2026 Lucas <godkiller_nt@hammermaps.de>
 
 include("${CMAKE_CURRENT_LIST_DIR}/generic.cmake")
+list(APPEND LNTCONFIG_PROFILE_CONFIGS
+    "ENABLE_RDPSERVER:BOOL=ON"
+    "RDPSERVER_FROM_SOURCE:BOOL=ON")
 set(LNTCONFIG_PROFILE_PACKAGES
     acpi
     pci

@@ -1000,7 +1000,7 @@ BuildRemoteDesktop(PageBuilder &page)
                     host->Refresh();
                     host->RunJob([on, result]()
                                  {
-                                     *result = on ? OpenH264Install() : OpenH264Remove();
+                                     *result = OpenH264SetEnabled(on != 0);
                                  },
                                  [host, result]()
                                  {

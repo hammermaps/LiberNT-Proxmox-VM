@@ -3,7 +3,7 @@
 # PURPOSE:     Pack the OpenSSL, FreeRDP and bzip2 libraries of a source build into an RDP server payload
 # COPYRIGHT:   Copyright 2026 mikuta0407 <mikuta0407@mikuta0407.net>
 
-foreach(_variable OUTPUT ARCH COMPILER AR LIBRARIES INCLUDES LICENSES)
+foreach(_variable OUTPUT ARCH COMPILER AR LIBRARIES INCLUDES LICENSES OPENH264_DLL)
     if(NOT DEFINED ${_variable})
         message(FATAL_ERROR "rdpserver-payload-pack.cmake needs -D${_variable}=")
     endif()
@@ -12,12 +12,13 @@ endforeach()
 get_filename_component(_output "${OUTPUT}" ABSOLUTE)
 set(_stage "${_output}.stage")
 file(REMOVE_RECURSE "${_stage}")
-file(MAKE_DIRECTORY "${_stage}/include" "${_stage}/lib" "${_stage}/licenses")
+file(MAKE_DIRECTORY "${_stage}/include" "${_stage}/lib" "${_stage}/bin" "${_stage}/licenses")
+configure_file("${OPENH264_DLL}" "${_stage}/bin/openh264.dll" COPYONLY)
 
 string(REPLACE "|" ";" _includes "${INCLUDES}")
 list(REMOVE_DUPLICATES _includes)
 foreach(_include ${_includes})
-    file(COPY "${_include}/" DESTINATION "${_stage}/include" FILES_MATCHING PATTERN "*.h")
+    file(COPY "${_include}/" DESTINATION "${_stage}/include" FILES_MATCHING PATTERN ".git" EXCLUDE PATTERN "*.h")
 endforeach()
 
 string(REPLACE "|" ";" _libraries "${LIBRARIES}")
@@ -51,7 +52,7 @@ file(WRITE "${_stage}/payload.json"
 
 file(REMOVE "${_output}")
 execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E tar cf "${_output}" --format=zip include lib licenses payload.json
+    COMMAND "${CMAKE_COMMAND}" -E tar cf "${_output}" --format=zip include lib bin licenses payload.json
     WORKING_DIRECTORY "${_stage}"
     RESULT_VARIABLE _result)
 if(NOT _result EQUAL 0)

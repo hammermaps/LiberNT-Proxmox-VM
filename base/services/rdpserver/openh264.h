@@ -14,26 +14,12 @@ extern "C" {
 
 #define OPENH264_PARAMETERS_KEY L"SYSTEM\\CurrentControlSet\\Services\\LiberNTRDPServer\\Parameters"
 #define OPENH264_VALUE L"OpenH264"
-#define OPENH264_MAX_PACKED (8u * 1024 * 1024)
-#define OPENH264_MAX_UNPACKED (16u * 1024 * 1024)
-
-typedef struct OPENH264_BINARY
-{
-    USHORT Architecture;
-    const WCHAR *Name;
-    BYTE Sha256[32];
-} OPENH264_BINARY;
-
 typedef BOOL (*OPENH264_PROBE)(void);
 
-const OPENH264_BINARY *OpenH264Binary(USHORT architecture);
-BOOL OpenH264Sha256(const BYTE *data, DWORD size, BYTE hash[32]);
-DWORD OpenH264Unpack(const BYTE *packed, DWORD packedSize, const BYTE sha256[32], BYTE **unpacked, DWORD *unpackedSize);
 BOOL OpenH264Enabled(void);
 HMODULE OpenH264Load(void);
 BOOL OpenH264Once(INIT_ONCE *once, OPENH264_PROBE probe);
-DWORD OpenH264Install(void);
-DWORD OpenH264Remove(void);
+DWORD OpenH264SetEnabled(BOOL enabled);
 
 #ifdef __cplusplus
 }

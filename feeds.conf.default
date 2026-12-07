@@ -34,9 +34,8 @@ src-git openssl https://github.com/openssl/openssl.git;openssl-3.5.4
 src-git freerdp https://github.com/FreeRDP/FreeRDP.git;3.32.0
 
 # Pinned to a release tag. Only the codec API headers are used, by the FreeRDP
-# OpenH264 backend; the codec itself is Cisco's binary, downloaded at run time.
+# OpenH264 source codec, built and shipped with the RDP server.
 src-git openh264 https://github.com/cisco/openh264.git;v2.6.0
 
-# Pinned to a release tag. Only the library sources are built, for the RDP server
-# to unpack the OpenH264 binary Cisco publishes as .bz2.
+# Pinned to a release tag. Only the library sources are built for the RDP payload.
 src-git bzip2 https://sourceware.org/git/bzip2.git;bzip2-1.0.8
