@@ -26,13 +26,13 @@ Status: storage install passes in QEMU TCG. The installed system passes boot, bo
 
 ## Milestone 2: QEMU Guest Agent
 
-Status: The service executable compiles for amd64. Proxmox-only staging and automatic-start registration are configured; a complete ISO package build and all guest runtime checks remain open.
+Status: The amd64 Proxmox Debug ISO builds and stages the service and VirtIO Serial driver. On the installed VirtIO-SCSI test guest, QGA sync, ping, agent info, IP query and a real reboot/reset followed by a second successful QGA ping pass under QEMU 6.2 KVM. The shutdown implementation now uses `InitiateSystemShutdownExW`; `halt`/`powerdown`, Windows 11 parity, generic-image exclusion and dedicated Proxmox checks remain open.
 
-The component boundary and RPC allowlist are documented in [GUEST-AGENT-ARCHITECTURE.md](GUEST-AGENT-ARCHITECTURE.md). The Proxmox image includes `vioserial.sys` and its INF, and the system hive registers the driver. QEMU announced `org.qemu.guest_agent.0`, which the driver discovered during boot. The service handles delimited synchronization, ping, agent info, IP enumeration, shutdown, and reboot. Bidirectional byte-stream and RPC checks remain open.
+The component boundary and RPC allowlist are documented in [GUEST-AGENT-ARCHITECTURE.md](GUEST-AGENT-ARCHITECTURE.md). The Proxmox image includes `vioserial.sys` and its INF, and the system hive registers the driver. QEMU announced `org.qemu.guest_agent.0`; after installation the service answered delimited synchronization, ping, agent info and IP enumeration. A QGA reboot request produced a guest RESET event, then the service restarted and answered a fresh sync and ping. See [TEST_REPORT.md](TEST_REPORT.md) for the ISO hash and exact VM configuration.
 
 - Build the Proxmox Debug and Release images and confirm the service is absent from generic images.
-- Test bidirectional byte-stream I/O on `org.qemu.guest_agent.0` with a guest client.
-- Test ping, IP query, shutdown and reboot through QEMU Guest Agent/QMP with explicit rejection of unsupported RPCs.
+- Test bidirectional byte-stream I/O on `org.qemu.guest_agent.0` with a guest client. Sync and command/response bytes pass; reconnect/reset and teardown are still open.
+- Test ping, IP query, shutdown and reboot through QEMU Guest Agent/QMP with explicit rejection of unsupported RPCs. Ping, IP query, unsupported RPC rejection and reboot pass; test `halt` and `powerdown` separately.
 - Keep freeze/thaw unavailable until backup consistency has been demonstrated.
 
 ## Milestone 3: remote desktop

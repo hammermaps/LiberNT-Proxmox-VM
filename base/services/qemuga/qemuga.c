@@ -637,14 +637,21 @@ QgaExecute(QGA_REQUEST *Request, QGA_BUFFER *Reply, BOOL *NoResponse)
     }
     if (strcmp(Request->Execute, "guest-shutdown") == 0)
     {
-        UINT Flags;
+        BOOL Reboot;
         if ((Request->HasArguments && !Request->ArgumentsEmpty && !Request->HasMode) ||
             (Request->HasMode && strcmp(Request->Mode, "halt") != 0 && strcmp(Request->Mode, "powerdown") != 0 && strcmp(Request->Mode, "reboot") != 0))
             return QgaBuildError(Reply, Request, "GenericError", "guest-shutdown mode must be halt, powerdown, or reboot");
         if (!QgaEnableShutdownPrivilege())
             return QgaBuildError(Reply, Request, "GenericError", "shutdown privilege is unavailable");
-        Flags = strcmp(Request->Mode, "reboot") == 0 ? EWX_REBOOT : EWX_POWEROFF;
-        if (!ExitWindowsEx(Flags | EWX_FORCEIFHUNG, 0))
+        Reboot = strcmp(Request->Mode, "reboot") == 0;
+        if (!InitiateSystemShutdownExW(NULL,
+                                       NULL,
+                                       0,
+                                       TRUE,
+                                       Reboot,
+                                       SHTDN_REASON_MAJOR_OPERATINGSYSTEM |
+                                       SHTDN_REASON_MINOR_OTHER |
+                                       SHTDN_REASON_FLAG_PLANNED))
             return QgaBuildError(Reply, Request, "GenericError", "the operating system rejected the shutdown request");
         *NoResponse = TRUE;
         return TRUE;
