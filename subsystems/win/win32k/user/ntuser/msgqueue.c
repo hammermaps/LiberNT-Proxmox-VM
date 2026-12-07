@@ -2285,6 +2285,13 @@ co_MsqPeekHardwareMessage(IN PTHREADINFO pti,
             ( is_mouse_message(CurrentMessage->Msg.message) ) ) && // Null window for anything mouse.
             ( QSflags & QS_INPUT ) )
       {
+         if (IS_KBD_MESSAGE(CurrentMessage->Msg.message) &&
+             (MsgFilterLow != 0 || MsgFilterHigh != 0) &&
+             (CurrentMessage->Msg.message < MsgFilterLow || CurrentMessage->Msg.message > MsgFilterHigh))
+         {
+            continue;
+         }
+
          idSave = MessageQueue->idSysPeek;
          MessageQueue->idSysPeek = (ULONG_PTR)CurrentMessage;
 
@@ -2746,13 +2753,32 @@ MsqCleanupMessageQueue(PTHREADINFO pti)
                 message queue instead of queue given for cleanup */
        if (IntGetSysCursorInfo()->CurrentCursorObject == pCursor)
        {
+           PCURICON_OBJECT pArrow = SYSTEMCUR(ARROW);
            HDC hdcScreen;
+           MSG Msg;
 
            /* Get the screen DC */
            hdcScreen = IntGetScreenDC();
-           if (hdcScreen)
-               GreMovePointer(hdcScreen, -1, -1);
-           IntSetCurrentCursorObject(NULL);
+           if (pCursor->head.ppi != NULL)
+           {
+               if (hdcScreen && pArrow)
+               {
+                   IntSetPointerShape(hdcScreen, IntGetPhysicalCursor(pArrow));
+               }
+               else
+               {
+                   if (hdcScreen)
+                       GreMovePointer(hdcScreen, -1, -1);
+                   IntSetCurrentCursorObject(NULL);
+               }
+           }
+
+           Msg.message = WM_MOUSEMOVE;
+           Msg.wParam = UserGetMouseButtonsState();
+           Msg.lParam = MAKELPARAM(gpsi->ptCursor.x, gpsi->ptCursor.y);
+           Msg.pt = gpsi->ptCursor;
+           Msg.time = EngGetTickCount32();
+           co_MsqInsertMouseMessage(&Msg, 0, 0, FALSE);
        }
 
        TRACE("DereferenceObject pCursor\n");

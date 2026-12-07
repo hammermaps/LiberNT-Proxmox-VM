@@ -24,6 +24,7 @@ list(APPEND SOURCE
     CShellDesktop.cpp
     CShellDispatch.cpp
     CShellLink.cpp
+    ShellLinkArguments.cpp
     #CUserNotification.cpp # Test is broken on Win 2003
     Control_RunDLLW.cpp
     DragDrop.cpp
@@ -101,6 +102,7 @@ list(APPEND SOURCE
 list(APPEND PCH_SKIP_SOURCE
     LargeFileSize.c
     DeleteLongPath.c
+    ProgressDialog.c
     ModernShell.c
     StartMenuPin.c
     Win81Ordinals.c

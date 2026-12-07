@@ -106,6 +106,7 @@ extern void func_SHOpenFolderAndSelectItems(void);
 extern void func_SHGetComputerDisplayNameW(void);
 extern void func_SHGetFileInfo(void);
 extern void func_DesktopShortcutCaption(void);
+extern void func_ShellLinkArguments(void);
 extern void func_SHGetUnreadMailCountW(void);
 extern void func_SHGetUserDisplayName(void);
 extern void func_SHIsBadInterfacePtr(void);
@@ -127,6 +128,7 @@ extern void func_StartMenuPin(void);
 extern void func_Win81Ordinals(void);
 
 extern void func_LargeFileSize(void);
+extern void func_ProgressDialog(void);
 extern void func_DeleteLongPath(void);
 extern void func_ModernShell(void);
 extern void func_Thumbnails(void);
@@ -139,6 +141,7 @@ extern void func_PreviewHandler(void);
 const struct test winetest_testlist[] =
 {
     { "LargeFileSize", func_LargeFileSize },
+    { "ProgressDialog", func_ProgressDialog },
     { "DeleteLongPath", func_DeleteLongPath },
     { "ModernShell", func_ModernShell },
     { "Thumbnails", func_Thumbnails },
@@ -253,6 +256,7 @@ const struct test winetest_testlist[] =
     { "SHGetComputerDisplayNameW", func_SHGetComputerDisplayNameW },
     { "SHGetFileInfo", func_SHGetFileInfo },
     { "DesktopShortcutCaption", func_DesktopShortcutCaption },
+    { "ShellLinkArguments", func_ShellLinkArguments },
     { "SHGetUnreadMailCountW", func_SHGetUnreadMailCountW },
     { "SHGetUserDisplayName", func_SHGetUserDisplayName },
     { "SHIsBadInterfacePtr", func_SHIsBadInterfacePtr },
