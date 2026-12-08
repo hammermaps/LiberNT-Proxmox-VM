@@ -50,8 +50,10 @@ KMT_TESTFUNC Test_IoErrorLogRecord;
 KMT_TESTFUNC Test_EtwWriteIrql;
 KMT_TESTFUNC Test_IoInterfaceOrder;
 KMT_TESTFUNC Test_IoMessageRestart;
+KMT_TESTFUNC Test_IoMessageRestartBlock;
 KMT_TESTFUNC Test_IoRemovalPolicy;
 KMT_TESTFUNC Test_IoAffinityPolicy;
+KMT_TESTFUNC Test_IoAffinityPolicyXhci;
 KMT_TESTFUNC Test_IoRemoveChildren;
 KMT_TESTFUNC Test_IoReadWrite;
 KMT_TESTFUNC Test_ExCpuSetInformation;
@@ -95,6 +97,10 @@ KMT_TESTFUNC Test_PoFxState;
 KMT_TESTFUNC Test_PoRequestPowerIrpIrql;
 KMT_TESTFUNC Test_NdisSgDma;
 KMT_TESTFUNC Test_NdisCheckForHang;
+KMT_TESTFUNC Test_NdisMessageDpc;
+KMT_TESTFUNC Test_NdisMessageBlock;
+KMT_TESTFUNC Test_NdisMessageFallback;
+KMT_TESTFUNC Test_NdisMessageHold;
 KMT_TESTFUNC Test_IoDeviceNumaNode;
 KMT_TESTFUNC Test_ExWddmPoFx;
 KMT_TESTFUNC Test_RtlAvlTree;
@@ -166,8 +172,10 @@ const KMT_TEST TestList[] =
     { "EtwWriteIrql",                 Test_EtwWriteIrql },
     { "-IoInterfaceOrder",            Test_IoInterfaceOrder },
     { "-IoMessageRestart",            Test_IoMessageRestart },
+    { "-IoMessageRestartBlock",       Test_IoMessageRestartBlock },
     { "-IoRemovalPolicy",             Test_IoRemovalPolicy },
     { "-IoAffinityPolicy",            Test_IoAffinityPolicy },
+    { "-IoAffinityPolicyXhci",        Test_IoAffinityPolicyXhci },
     { "-IoRemoveChildren",            Test_IoRemoveChildren },
     { "IoReadWrite",                  Test_IoReadWrite },
     { "ExCpuSetInformation",          Test_ExCpuSetInformation },
@@ -188,6 +196,10 @@ const KMT_TEST TestList[] =
     { "NtCreateSection",              Test_NtCreateSection },
     { "NdisSgDma",                    Test_NdisSgDma },
     { "NdisCheckForHang",             Test_NdisCheckForHang },
+    { "NdisMessageDpc",               Test_NdisMessageDpc },
+    { "NdisMessageBlock",             Test_NdisMessageBlock },
+    { "NdisMessageFallback",          Test_NdisMessageFallback },
+    { "NdisMessageHold",              Test_NdisMessageHold },
     { "NtSystemDebugControl",         Test_NtSystemDebugControl },
     { "NtUserPhysicalPages",          Test_NtUserPhysicalPages },
     { "NtProcessClone",               Test_NtProcessClone },
