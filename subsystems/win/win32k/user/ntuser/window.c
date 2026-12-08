@@ -3303,6 +3303,13 @@ BOOLEAN co_UserDestroyWindow(PVOID Object)
          co_WinPosSetWindowPos(Window, 0, 0, 0, 0, 0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_HIDEWINDOW );
       }
    }
+   else if (!(Window->style & WS_CHILD) && UserIsDesktopWindow(Window->spwndParent) &&
+            ((Window->ExStyle & WS_EX_APPWINDOW) ||
+             (!(Window->ExStyle & WS_EX_TOOLWINDOW) && !Window->spwndOwner)))
+   {
+      /* FIXME: Windows 11 also reports a window that got its owner after it was created */
+      co_IntShellHookNotify(HSHELL_WINDOWDESTROYED, (WPARAM)hWnd, 0);
+   }
 
    if (IntIsWindow(hWnd) && Window->head.pti == ti && ti->MessageQueue->spwndActive == Window)
    {
@@ -4989,6 +4996,9 @@ DefSetText(PWND Wnd, PCWSTR WindowText)
           Wnd->strName.Buffer[0] = L'\0';
    }
 
+   if (Wnd->ExStyle & WS_EX_NOREDIRECTIONBITMAP)
+      IntCompositionDamageWindowMetadata(Wnd);
+
    // FIXME: HAX! Windows does not do this in here!
    // In User32, these are called after: NotifyWinEvent EVENT_OBJECT_NAMECHANGE than
    // RepaintButton, StaticRepaint, NtUserCallHwndLock HWNDLOCK_ROUTINE_REDRAWFRAMEANDHOOK, etc.
@@ -5121,6 +5131,9 @@ NtUserDefSetText(HWND hWnd, PLARGE_STRING WindowText)
       if (Wnd->strName.Buffer != NULL)
           Wnd->strName.Buffer[0] = L'\0';
    }
+
+   if (Wnd->ExStyle & WS_EX_NOREDIRECTIONBITMAP)
+      IntCompositionDamageWindowMetadata(Wnd);
 
    // FIXME: HAX! Windows does not do this in here!
    // In User32, these are called after: NotifyWinEvent EVENT_OBJECT_NAMECHANGE than
@@ -5383,7 +5396,7 @@ UserCaptureForeignWindowRegion(
     hwnd = IntWindowFromDC(hdcSrc);
     pwnd = (hwnd != NULL) ? ValidateHwndNoErr(hwnd) : NULL;
     pwndRoot = (pwnd != NULL) ? UserGetAncestor(pwnd, GA_ROOT) : NULL;
-    if (pwndRoot != NULL && pwndRoot != UserGetDesktopWindow() && pwndRoot->head.pti != NULL &&
+    if (pwndRoot != NULL && pwndRoot != UserGetInputDesktopWindow() && pwndRoot->head.pti != NULL &&
         pwndRoot->head.pti->ppi->peProcess != PsGetCurrentProcess() &&
         IntGetWindowDisplayAffinity(pwndRoot) != WDA_NONE)
     {
@@ -5419,7 +5432,7 @@ UserCaptureAffinityRegion(
         return (Direct && !ExcludeFromCaptureOnly) ? UserCaptureForeignWindowRegion(hdcSrc) : NULL;
 
     UserEnterShared();
-    pwndDesktop = UserGetDesktopWindow();
+    pwndDesktop = UserGetInputDesktopWindow();
     for (pwnd = pwndDesktop ? pwndDesktop->spwndChild : NULL; pwnd != NULL; pwnd = pwnd->spwndNext)
     {
         if (IntGetWindowDisplayAffinity(pwnd) == WDA_NONE ||
@@ -5482,7 +5495,7 @@ UserCaptureRestoreExcluded(
         return;
 
     UserEnterExclusive();
-    pwndDesktop = UserGetDesktopWindow();
+    pwndDesktop = UserGetInputDesktopWindow();
     for (pwnd = pwndDesktop ? pwndDesktop->spwndChild : NULL; pwnd != NULL && pwnd->spwndNext != NULL; pwnd = pwnd->spwndNext)
         ;
 
@@ -5543,7 +5556,7 @@ UserCaptureExcludedPixel(
         return Color;
 
     UserEnterExclusive();
-    pwndDesktop = UserGetDesktopWindow();
+    pwndDesktop = UserGetInputDesktopWindow();
     for (pwnd = pwndDesktop ? pwndDesktop->spwndChild : NULL; pwnd != NULL; pwnd = pwnd->spwndNext)
     {
         if (!(pwnd->style & WS_VISIBLE) || (pwnd->style & WS_MINIMIZE))

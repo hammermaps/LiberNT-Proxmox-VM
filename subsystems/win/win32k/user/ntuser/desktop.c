@@ -1448,7 +1448,42 @@ PWND FASTCALL co_GetDesktopWindow(PWND pWnd)
     return NULL;
 }
 
+static PDESKTOP
+IntGetCurrentDesktop(VOID)
+{
+    PTHREADINFO pti = PsGetCurrentThreadWin32Thread();
+
+    if (pti != NULL && pti->rpdesk != NULL)
+    {
+        ASSERT(pti->pDeskInfo == pti->rpdesk->pDeskInfo);
+        return pti->rpdesk;
+    }
+    return IntGetActiveDesktop();
+}
+
 HWND FASTCALL IntGetDesktopWindow(VOID)
+{
+    PDESKTOP pdo = IntGetCurrentDesktop();
+    if (!pdo)
+    {
+        TRACE("No current desktop\n");
+        return NULL;
+    }
+    return pdo->DesktopWindow;
+}
+
+PWND FASTCALL UserGetDesktopWindow(VOID)
+{
+    PDESKTOP pdo = IntGetCurrentDesktop();
+    if (!pdo)
+    {
+        TRACE("No current desktop\n");
+        return NULL;
+    }
+    return UserGetWindowObject(pdo->DesktopWindow);
+}
+
+HWND FASTCALL IntGetInputDesktopWindow(VOID)
 {
     PDESKTOP pdo = IntGetActiveDesktop();
     if (!pdo)
@@ -1459,7 +1494,7 @@ HWND FASTCALL IntGetDesktopWindow(VOID)
     return pdo->DesktopWindow;
 }
 
-PWND FASTCALL UserGetDesktopWindow(VOID)
+PWND FASTCALL UserGetInputDesktopWindow(VOID)
 {
     PDESKTOP pdo = IntGetActiveDesktop();
     if (!pdo)
@@ -1473,7 +1508,7 @@ PWND FASTCALL UserGetDesktopWindow(VOID)
 
 HWND FASTCALL IntGetMessageWindow(VOID)
 {
-    PDESKTOP pdo = IntGetActiveDesktop();
+    PDESKTOP pdo = IntGetCurrentDesktop();
     if (!pdo)
     {
         TRACE("No active desktop\n");
@@ -1484,7 +1519,7 @@ HWND FASTCALL IntGetMessageWindow(VOID)
 
 PWND FASTCALL UserGetMessageWindow(VOID)
 {
-    PDESKTOP pdo = IntGetActiveDesktop();
+    PDESKTOP pdo = IntGetCurrentDesktop();
     if (!pdo)
     {
         TRACE("No active desktop\n");
@@ -1658,6 +1693,7 @@ IntReleaseInputDesktop(VOID)
     gpdeskInputDesktop = NULL;
     if (pdesk->rpwinstaParent->ActiveDesktop == pdesk)
         pdesk->rpwinstaParent->ActiveDesktop = NULL;
+    DceUpdateDesktopVisRgns();
     ObDereferenceObject(pdesk);
 }
 
@@ -1672,7 +1708,7 @@ UserGetDesktopDC(ULONG DcType, BOOL bAltDc, BOOL ValidatehWnd)
 
     if (DcType == DCTYPE_DIRECT)
     {
-        DesktopObject = UserGetDesktopWindow();
+        DesktopObject = UserGetInputDesktopWindow();
         DesktopHDC = (HDC)UserGetWindowDC(DesktopObject);
     }
     else
@@ -1692,7 +1728,7 @@ UserRedrawDesktop(VOID)
     PWND Window = NULL;
     PREGION Rgn;
 
-    Window = UserGetDesktopWindow();
+    Window = UserGetInputDesktopWindow();
     if (!Window)
         return;
     Rgn = IntSysCreateRectpRgnIndirect(&Window->rcWindow);
@@ -1749,23 +1785,7 @@ co_IntShowDesktop(PDESKTOP Desktop, ULONG Width, ULONG Height, BOOL bRedraw)
                           Width, Height, flags);
 
     if (bRedraw)
-        co_UserRedrawWindow( pwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE );
-
-    return STATUS_SUCCESS;
-}
-
-NTSTATUS FASTCALL
-IntHideDesktop(PDESKTOP Desktop)
-{
-    PWND DesktopWnd;
-
-    DesktopWnd = UserGetWindowObject(Desktop->DesktopWindow);
-    if (! DesktopWnd)
-    {
-        return ERROR_INVALID_WINDOW_HANDLE;
-    }
-    IntUpdatePaintCountVisibility(DesktopWnd, FALSE);
-    DesktopWnd->style &= ~WS_VISIBLE;
+        co_UserRedrawWindow(pwnd, NULL, 0, RDW_UPDATENOW | RDW_ALLCHILDREN | RDW_INVALIDATE | RDW_ERASE | RDW_FRAME);
 
     return STATUS_SUCCESS;
 }
@@ -2863,10 +2883,14 @@ IntCreateDesktop(
         goto Quit;
     }
     pWnd->fnid = FNID_DESKTOP;
+    RECTL_vSetRect(&pWnd->rcWindow, Cs.x, Cs.y, Cs.x + Cs.cx, Cs.y + Cs.cy);
+    pWnd->rcClient = pWnd->rcWindow;
 
     /* Assign the desktop window to the desktop */
     pdesk->DesktopWindow = UserHMGetHandle(pWnd);
     pdesk->pDeskInfo->spwnd = pWnd;
+    ASSERT(pWnd->head.pti != NULL);
+    IntSetStyle(pWnd, WS_VISIBLE, 0);
 
     ClassName.Buffer = MAKEINTATOM(gpsi->atomSysClass[ICLS_HWNDMESSAGE]);
     ClassName.Length = 0;
@@ -3443,13 +3467,7 @@ NtUserSwitchDesktop(HDESK hdesk)
 
     /* The first time SwitchDesktop is called, gpdeskInputDesktop is NULL */
     if (gpdeskInputDesktop != NULL)
-    {
-        if ((gpdeskInputDesktop->pDeskInfo->spwnd->style & WS_VISIBLE) == WS_VISIBLE)
-            bRedrawDesktop = TRUE;
-
-        /* Hide the previous desktop window */
-        IntHideDesktop(gpdeskInputDesktop);
-    }
+        bRedrawDesktop = TRUE;
 
     /* Set the active desktop in the desktop's window station. */
     pdesk->rpwinstaParent->ActiveDesktop = pdesk;
@@ -3465,6 +3483,7 @@ NtUserSwitchDesktop(HDESK hdesk)
 
     if (!gpmdev)
         co_IntGraphicsCheck(TRUE);
+    DceUpdateDesktopVisRgns();
 
     // TODO: Request hard-error popups to be respawned to the new desktop.
 

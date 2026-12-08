@@ -119,11 +119,13 @@ DxgkPostDisplayCoreOutranks(
            Claimant > Owner;
 }
 
+/* Basic Display on the POST controller keeps it unless a full adapter drives an output; the root fallback yields to any full adapter. */
 FORCEINLINE
 DXGK_POST_DISPLAY_CLAIM
 DxgkPostDisplayCoreClaim(
     _In_ BOOLEAN ClaimantOwnsFramebuffer,
     _In_ DXGK_POST_DISPLAY_ROLE ClaimantRole,
+    _In_ BOOLEAN ClaimantDrivesOutput,
     _In_ BOOLEAN OwnerExists,
     _In_ BOOLEAN OwnerIsClaimant,
     _In_ DXGK_POST_DISPLAY_ROLE OwnerRole)
@@ -134,6 +136,7 @@ DxgkPostDisplayCoreClaim(
     if (ClaimantOwnsFramebuffer)
         return DxgkPostDisplayClaimFramebuffer;
     if (ClaimantRole == DxgkPostDisplayRoleMiniport &&
+        (ClaimantDrivesOutput || OwnerRole == DxgkPostDisplayRoleFallback) &&
         OwnerExists &&
         !OwnerIsClaimant &&
         DxgkPostDisplayCoreOutranks(ClaimantRole, OwnerRole))

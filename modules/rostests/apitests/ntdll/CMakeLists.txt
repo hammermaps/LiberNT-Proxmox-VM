@@ -164,6 +164,8 @@ list(APPEND SOURCE
     NtQuerySecurityAttributesToken.c
     NtQuerySecurityObject.c
     NtSetSecurityObjectStatus.c
+    PageFileReadAhead.c
+    SectionCommitRelease.c
     PipeMailslotSecurity.c
     NtQuerySystemEnvironmentValue.c
     NtQueryLicenseValue.c
@@ -191,6 +193,7 @@ list(APPEND SOURCE
     NtWnfState.c
     NtWriteFile.c
     NtWriteFileNonCached.c
+    NtWriteVirtualMemory.c
     NtdllDefWindowProc.c
     probelib.c
     RtlAllocateHeap.c
@@ -208,6 +211,7 @@ list(APPEND SOURCE
     RtlDebugInformation.c
     RtlDeleteAce.c
     RtlDetermineDosPathNameType.c
+    RtlIsDosDeviceName_U.c
     ProcessPoolQuota.c
     ProcessUserModeIopl.c
     MemoryImageInformation.c
