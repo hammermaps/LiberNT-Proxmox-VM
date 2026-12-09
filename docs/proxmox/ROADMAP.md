@@ -50,3 +50,8 @@ Status: amd64 Proxmox artifacts built and locally verified.
 - Both local ISOs have SHA-256 files, build manifests and build logs.
 - Verify independent rebuilds with the pinned toolchain and dependencies. Complete license notices before publishing the artifacts.
 - Complete dedicated Proxmox testing, VirtIO storage/network stress, I/O integrity and RDP/Guest Agent work before marking an ISO ready.
+
+## Additional TODOs
+
+- Test Siedle BPS from `BPS_650-0_V2_18_0_2_Build_4533` and both PRI USB driver packages, `Siedle_PRI_602_USB_Driver_*` and `Siedle_PRI-USB_Driver_*`, on LiberNT. Verify installation, device binding and application operation with a USB-passthrough test setup; the test setup can be provided.
+- Add optional compression for RAM/swap backing files, enabled for low-memory systems, and evaluate a modern compression algorithm against memory use and performance.
