@@ -60,8 +60,8 @@ def parse_arguments():
     args = parser.parse_args()
     if not 1 <= args.smp <= 64:
         parser.error("--smp must be between 1 and 64")
-    if not 1 <= args.timeout <= 30:
-        parser.error("--timeout must be between 1 and 30 seconds")
+    if args.timeout < 1:
+        parser.error("--timeout must be at least 1 second")
     if not 1 <= args.stall <= 6:
         parser.error("--stall must be between 1 and 6 seconds")
     if args.memory < 512:
@@ -103,7 +103,8 @@ def qemu_arguments(args, build_dir, log_path, vars_path):
         payload = args.apps.expanduser().resolve()
         if not payload.is_file():
             raise RuntimeError(f"--apps requires an existing raw image file: {payload}")
-        command.extend(("-smbios", "type=11,value=libernt.applaunch", "-device", "ich9-ahci,id=apps-ahci", "-drive", f"if=none,id=apps,format=raw,file={payload},file.locking=off", "-device", "ide-hd,drive=apps,bus=apps-ahci.0"))
+        apps_bus = "ide.2" if args.img else "ide.1"
+        command.extend(("-smbios", "type=11,value=libernt.applaunch", "-drive", f"if=none,id=apps,format=raw,media=cdrom,readonly=on,file={payload},file.locking=off", "-device", f"ide-cd,drive=apps,bus={apps_bus}"))
     return command
 
 
