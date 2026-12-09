@@ -68,6 +68,7 @@
 @ stub FlushIpNetTableFromStack
 @ stdcall FlushIpPathTable( long )
 @ stdcall FreeMibTable( ptr )
+@ cdecl FreeInterfaceDnsSettings( ptr )
 @ stdcall GetAdapterIndex( wstr ptr )
 @ stub GetAdapterOrderMap
 @ stdcall GetAdaptersAddresses( long long ptr ptr ptr )
@@ -98,6 +99,7 @@
 @ stub GetIfTableFromStack
 @ stub GetIgmpList
 @ stdcall GetInterfaceInfo( ptr ptr )
+@ stdcall GetInterfaceDnsSettings( long long long long ptr )
 @ stdcall GetInvertedIfStackTable( ptr )
 @ stdcall GetIpAddrTable( ptr ptr long )
 @ stub GetIpAddrTableFromStack
@@ -275,6 +277,7 @@
 @ stdcall SetIpForwardEntry( ptr )
 @ stub SetIpForwardEntryToStack
 @ stdcall SetIpInterfaceEntry( ptr )
+@ stdcall SetInterfaceDnsSettings( long long long long ptr )
 @ stub SetIpMultihopRouteEntryToStack
 @ stdcall SetIpNetEntry2( ptr )
 @ stdcall SetIpNetEntry( ptr )

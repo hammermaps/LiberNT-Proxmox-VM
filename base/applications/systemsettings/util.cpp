@@ -48,6 +48,7 @@ static const PageInfo Pages[] =
     { PageId::Adapter, IDS_PAGE_ADAPTER, L"plug_connected_20_regular", PageId::Network, BuildAdapter,
       L"network-ethernet" },
     { PageId::Proxy, IDS_PAGE_PROXY, L"globe_20_regular", PageId::Network, BuildProxy, L"network-proxy" },
+    { PageId::VPN, IDS_PAGE_VPN, L"shield_task_20_regular", PageId::Network, BuildVPN, L"network-vpn;vpn" },
     { PageId::NetworkAdvanced, IDS_ADVANCED_NETWORK, L"network_check_20_regular", PageId::Network, BuildNetworkAdvanced,
       L"network-advancedsettings" },
     { PageId::Background, IDS_PAGE_BACKGROUND, L"image_20_regular", PageId::Personalization, BuildBackground,

@@ -20,6 +20,144 @@
 #define NETIO_MAX_ROUTES 128
 #define NETIO_MAX_ADDRESSES 64
 
+typedef struct _NETIO_ROUTE_NOTIFICATION
+{
+    LIST_ENTRY Entry;
+    volatile LONG ReferenceCount;
+    ADDRESS_FAMILY Family;
+    PIPFORWARD_CHANGE_CALLBACK Callback;
+    PVOID CallerContext;
+} NETIO_ROUTE_NOTIFICATION, *PNETIO_ROUTE_NOTIFICATION;
+
+typedef struct _NETIO_ROUTE_CHANGE_EVENT
+{
+    LIST_ENTRY Entry;
+    ADDRESS_FAMILY Family;
+    MIB_IPFORWARD_ROW2 Row;
+    MIB_NOTIFICATION_TYPE NotificationType;
+    BOOLEAN HasRow;
+} NETIO_ROUTE_CHANGE_EVENT, *PNETIO_ROUTE_CHANGE_EVENT;
+
+static FAST_MUTEX RouteNotificationMutex;
+static LIST_ENTRY RouteNotifications;
+static KSPIN_LOCK RouteNotificationEventLock;
+static LIST_ENTRY RouteNotificationEvents;
+static WORK_QUEUE_ITEM RouteNotificationWorkItem;
+static BOOLEAN RouteNotificationWorkQueued;
+
+static VOID
+NetioDereferenceRouteNotification(PNETIO_ROUTE_NOTIFICATION Notification)
+{
+    if (InterlockedDecrement(&Notification->ReferenceCount) == 0)
+        ExFreePoolWithTag(Notification, NETIO_IPHLP_TAG);
+}
+
+static VOID NTAPI
+NetioRouteNotificationWorker(_In_opt_ PVOID Context)
+{
+    UNREFERENCED_PARAMETER(Context);
+    for (;;)
+    {
+        KIRQL Irql;
+        PLIST_ENTRY Entry;
+        PNETIO_ROUTE_CHANGE_EVENT Event;
+
+        KeAcquireSpinLock(&RouteNotificationEventLock, &Irql);
+        if (IsListEmpty(&RouteNotificationEvents))
+        {
+            RouteNotificationWorkQueued = FALSE;
+            KeReleaseSpinLock(&RouteNotificationEventLock, Irql);
+            return;
+        }
+        Entry = RemoveHeadList(&RouteNotificationEvents);
+        KeReleaseSpinLock(&RouteNotificationEventLock, Irql);
+        Event = CONTAINING_RECORD(Entry, NETIO_ROUTE_CHANGE_EVENT, Entry);
+
+        ULONG Count = 0;
+        ULONG Index = 0;
+        PNETIO_ROUTE_NOTIFICATION *Notifications;
+
+        ExAcquireFastMutex(&RouteNotificationMutex);
+        for (Entry = RouteNotifications.Flink; Entry != &RouteNotifications; Entry = Entry->Flink)
+            Count++;
+        Notifications = Count ? ExAllocatePoolZero(NonPagedPoolNx, Count * sizeof(*Notifications), NETIO_IPHLP_TAG) : NULL;
+        if (Count && !Notifications)
+        {
+            ExReleaseFastMutex(&RouteNotificationMutex);
+            ExFreePoolWithTag(Event, NETIO_IPHLP_TAG);
+            continue;
+        }
+        for (Entry = RouteNotifications.Flink; Entry != &RouteNotifications; Entry = Entry->Flink)
+        {
+            PNETIO_ROUTE_NOTIFICATION Notification = CONTAINING_RECORD(Entry, NETIO_ROUTE_NOTIFICATION, Entry);
+
+            if (Notification->Family == AF_UNSPEC || Notification->Family == Event->Family)
+            {
+                InterlockedIncrement(&Notification->ReferenceCount);
+                Notifications[Index++] = Notification;
+            }
+        }
+        ExReleaseFastMutex(&RouteNotificationMutex);
+        while (Index)
+        {
+            PNETIO_ROUTE_NOTIFICATION Notification = Notifications[--Index];
+
+            Notification->Callback(Notification->CallerContext, Event->HasRow ? &Event->Row : NULL,
+                                   Event->NotificationType);
+            NetioDereferenceRouteNotification(Notification);
+        }
+        if (Notifications)
+            ExFreePoolWithTag(Notifications, NETIO_IPHLP_TAG);
+        ExFreePoolWithTag(Event, NETIO_IPHLP_TAG);
+    }
+}
+
+VOID
+NetioInitializeRouteNotifications(VOID)
+{
+    ExInitializeFastMutex(&RouteNotificationMutex);
+    InitializeListHead(&RouteNotifications);
+    KeInitializeSpinLock(&RouteNotificationEventLock);
+    InitializeListHead(&RouteNotificationEvents);
+    ExInitializeWorkItem(&RouteNotificationWorkItem, NetioRouteNotificationWorker, NULL);
+    RouteNotificationWorkQueued = FALSE;
+}
+
+VOID
+NTAPI
+NetioNotifyRouteChange(
+    _In_ ADDRESS_FAMILY Family,
+    _In_opt_ const MIB_IPFORWARD_ROW2 *Row,
+    _In_ MIB_NOTIFICATION_TYPE NotificationType)
+{
+    PNETIO_ROUTE_CHANGE_EVENT Event;
+    KIRQL Irql;
+
+    NT_ASSERT(KeGetCurrentIrql() <= DISPATCH_LEVEL);
+    if (Family != AF_INET && Family != AF_INET6)
+        return;
+    Event = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Event), NETIO_IPHLP_TAG);
+    if (!Event)
+        return;
+    Event->Family = Family;
+    Event->NotificationType = NotificationType;
+    if (Row)
+    {
+        Event->HasRow = TRUE;
+        Event->Row = *Row;
+    }
+    KeAcquireSpinLock(&RouteNotificationEventLock, &Irql);
+    InsertTailList(&RouteNotificationEvents, &Event->Entry);
+    if (!RouteNotificationWorkQueued)
+    {
+        RouteNotificationWorkQueued = TRUE;
+        KeReleaseSpinLock(&RouteNotificationEventLock, Irql);
+        ExQueueWorkItem(&RouteNotificationWorkItem, DelayedWorkQueue);
+    }
+    else
+        KeReleaseSpinLock(&RouteNotificationEventLock, Irql);
+}
+
 typedef struct _NETIO_TDI_ROUTE
 {
     ULONG Dest;
@@ -571,9 +709,63 @@ NTAPI
 CancelMibChangeNotify2(
     _In_ HANDLE NotificationHandle)
 {
-    if (NotificationHandle == NULL)
+    PLIST_ENTRY Entry;
+    PNETIO_ROUTE_NOTIFICATION Notification = NULL;
+
+    if (NotificationHandle == NULL || KeGetCurrentIrql() > APC_LEVEL)
         return STATUS_INVALID_PARAMETER;
-    return STATUS_INVALID_HANDLE;
+    ExAcquireFastMutex(&RouteNotificationMutex);
+    for (Entry = RouteNotifications.Flink; Entry != &RouteNotifications; Entry = Entry->Flink)
+    {
+        PNETIO_ROUTE_NOTIFICATION Candidate = CONTAINING_RECORD(Entry, NETIO_ROUTE_NOTIFICATION, Entry);
+
+        if ((HANDLE)Candidate == NotificationHandle)
+        {
+            RemoveEntryList(&Candidate->Entry);
+            Notification = Candidate;
+            break;
+        }
+    }
+    ExReleaseFastMutex(&RouteNotificationMutex);
+    if (!Notification)
+        return STATUS_INVALID_HANDLE;
+    NetioDereferenceRouteNotification(Notification);
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+NotifyRouteChange2(
+    _In_ ADDRESS_FAMILY Family,
+    _In_ PIPFORWARD_CHANGE_CALLBACK Callback,
+    _In_opt_ PVOID CallerContext,
+    _In_ BOOLEAN InitialNotification,
+    _Out_ HANDLE *NotificationHandle)
+{
+    PNETIO_ROUTE_NOTIFICATION Notification;
+
+    if ((Family != AF_INET && Family != AF_INET6 && Family != AF_UNSPEC) || Callback == NULL ||
+        NotificationHandle == NULL || KeGetCurrentIrql() > APC_LEVEL)
+        return STATUS_INVALID_PARAMETER;
+    *NotificationHandle = NULL;
+    Notification = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Notification), NETIO_IPHLP_TAG);
+    if (!Notification)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    Notification->Family = Family;
+    Notification->ReferenceCount = 1;
+    Notification->Callback = Callback;
+    Notification->CallerContext = CallerContext;
+    ExAcquireFastMutex(&RouteNotificationMutex);
+    InsertTailList(&RouteNotifications, &Notification->Entry);
+    ExReleaseFastMutex(&RouteNotificationMutex);
+    *NotificationHandle = (HANDLE)Notification;
+    if (InitialNotification)
+    {
+        InterlockedIncrement(&Notification->ReferenceCount);
+        Callback(CallerContext, NULL, MibInitialNotification);
+        NetioDereferenceRouteNotification(Notification);
+    }
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS
@@ -583,7 +775,6 @@ SetInterfaceDnsSettings(
     _In_ const DNS_INTERFACE_SETTINGS *Settings)
 {
     UNREFERENCED_PARAMETER(Interface);
-
     if (Settings == NULL)
         return STATUS_INVALID_PARAMETER;
     return STATUS_NOT_SUPPORTED;

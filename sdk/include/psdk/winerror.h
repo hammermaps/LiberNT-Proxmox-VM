@@ -8256,7 +8256,10 @@ static inline HRESULT HRESULT_FROM_WIN32(unsigned int x)
 #define SEC_E_NO_SPM (-2146893052)
 #define SEC_E_NOT_SUPPORTED (-2146893054)
 
-/* TODO: HRESULT_FROM_SETUPAPI */
+#define HRESULT_FROM_SETUPAPI(x) ((((x) & (APPLICATION_ERROR_MASK | ERROR_SEVERITY_ERROR)) == \
+                                   (APPLICATION_ERROR_MASK | ERROR_SEVERITY_ERROR)) \
+                                      ? ((HRESULT)(((x) & 0x0000FFFF) | (FACILITY_SETUPAPI << 16) | 0x80000000)) \
+                                      : HRESULT_FROM_WIN32(x))
 
 #define IS_CAMERA_ERROR_CODE(xhr) ((xhr) >= E_CAMERA_ERROR_MIN && (xhr) <= E_CAMERA_ERROR_MAX)
 #define PropagateResult(hrPrevious, scBase) ((HRESULT) scBase)

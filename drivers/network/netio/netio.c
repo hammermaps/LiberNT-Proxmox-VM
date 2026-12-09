@@ -59,6 +59,8 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 #include "wskname.h"
 
+VOID NetioInitializeRouteNotifications(VOID);
+
 #define TAG_NETIO 'OIEN'
 
 #ifndef TAG_AFD_TDI_CONNECTION_INFORMATION
@@ -353,6 +355,8 @@ DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING RegistryPath)
     NTSTATUS Status;
 
     FUNCTION_TRACE;
+
+    NetioInitializeRouteNotifications();
 
     Status = WfpCreateDevice(DriverObject);
     if (!NT_SUCCESS(Status))

@@ -1,0 +1,25 @@
+/* SPDX-License-Identifier: GPL-2.0
+ *
+ * Copyright (C) 2015-2026 Jason A. Donenfeld <Jason@zx2c4.com>. All Rights Reserved.
+ */
+
+#pragma once
+
+#include <ws2def.h>
+
+_IRQL_requires_max_(DISPATCH_LEVEL)
+BOOLEAN
+RatelimiterAllow(_In_ CONST SOCKADDR *Src);
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+NTSTATUS
+RatelimiterDriverEntry(VOID);
+
+_IRQL_requires_max_(PASSIVE_LEVEL)
+VOID RatelimiterUnload(VOID);
+
+#ifdef DBG
+_IRQL_requires_max_(PASSIVE_LEVEL)
+BOOLEAN
+RatelimiterSelftest(VOID);
+#endif

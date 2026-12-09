@@ -127,6 +127,7 @@ typedef unsigned char u_char;
 typedef unsigned short u_short;
 typedef unsigned int u_int;
 typedef unsigned long u_long;
+#ifndef s_addr
 struct in_addr
 {
     union
@@ -142,6 +143,7 @@ struct in_addr
 #define s_impno S_un.S_un_b.s_b4
 #define s_lh    S_un.S_un_b.s_b3
 };
+#endif
 
 #define __LWIP_INET_H__
 #include "lwip/sockets.h"

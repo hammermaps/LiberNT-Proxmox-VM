@@ -1,0 +1,3 @@
+LIBRARY vpnprovider-wireguard
+EXPORTS
+    LiberntVpnGetProviderV1

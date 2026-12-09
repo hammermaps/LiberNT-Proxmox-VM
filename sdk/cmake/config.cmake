@@ -307,6 +307,10 @@ option(ENABLE_RT2800USB "Whether to build the Ralink RT2870/RT2770 USB Wi-Fi dri
 
 option(ENABLE_RTW8852BS "Whether to build the Realtek RTL8852BS SDIO Wi-Fi driver." OFF)
 
+cmake_dependent_option(ENABLE_WIREGUARD
+                       "Whether to build and package the WireGuardNT virtual network adapter."
+                       ON "ARCH STREQUAL amd64 OR ARCH STREQUAL i386 OR ARCH STREQUAL arm64" OFF)
+
 set(RDPSERVER_CONFIG_DIR "" CACHE PATH
     "Directory with a private rdpserver.ini for the RDP console server")
 

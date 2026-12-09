@@ -87,6 +87,8 @@
 @ stdcall IPsecSaEnum1(ptr ptr long ptr ptr)
 
 @ stdcall CancelMibChangeNotify2(ptr)
+@ stdcall NotifyRouteChange2(long ptr ptr long ptr)
+@ stdcall NetioNotifyRouteChange(long ptr long)
 @ stdcall ConvertInterfaceLuidToGuid(ptr ptr)
 @ stdcall CreateIpForwardEntry2(ptr)
 @ stdcall CreateUnicastIpAddressEntry(ptr)
@@ -106,7 +108,6 @@
 @ stdcall InitializeUnicastIpAddressEntry(ptr)
 @ stdcall NotifyIpInterfaceChange(long ptr ptr long ptr)
 @ stdcall NotifyUnicastIpAddressChange(long ptr ptr long ptr)
-@ stdcall SetInterfaceDnsSettings(long long long long ptr)
 @ stdcall SetIpInterfaceEntry(ptr)
 
 @ stdcall -arch=win64 NetioSetTriageBlock()

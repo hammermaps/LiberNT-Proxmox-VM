@@ -331,6 +331,14 @@ config ENABLE_RTW8852BS
       Build the rtw8852bs Native 802.11 miniport for the Realtek RTL8852BS
       SDIO Wi-Fi chip, with its firmware.
 
+config ENABLE_WIREGUARD
+    prompt "WireGuard VPN driver"
+    type bool
+    default y
+    depends ARCH=amd64 || ARCH=i386 || ARCH=arm64
+    help
+      Build and package the WireGuardNT virtual network adapter.
+
 config RDPSERVER_CONFIG_DIR
     prompt "RDP console server private configuration directory"
     type string

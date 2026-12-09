@@ -7277,6 +7277,7 @@ VOID TrayMixer_Open(const RECT *prcAnchor)
 #include <winsock2.h>
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
+#include <libernt/vpnmanager.h>
 #include <wlanapi.h>
 #include <commctrl.h>
 #include <setupapi.h>
@@ -7324,6 +7325,7 @@ struct TFYNETROW
     WCHAR szStatus[96];
     WCHAR szProfile[128];
     GUID ifGuid;
+    ULONG profileFlags;
     int nType;
     int nSignal;
     BOOL bConnected;
@@ -7346,12 +7348,20 @@ struct TFYNETCACHE
 {
     TFYNETROW Adapters[20];
     TFYNETROW Wlan[24];
+    TFYNETROW Vpn[LIBERNT_VPN_MAX_PROFILES];
     DWORD nAdapters;
     DWORD nWlan;
+    DWORD nVpn;
     int nWlanIfaces;
     BOOL bWifiOn;
     BOOL bValid;
 };
+
+static BOOL
+TfyIsSelectableNetworkRow(const TFYNETROW &Row)
+{
+    return Row.nType == 2 || Row.nType == 4;
+}
 
 struct TFYNETREFRESH
 {
@@ -7363,6 +7373,91 @@ static SRWLOCK g_NetCacheLock = SRWLOCK_INIT;
 static volatile LONG g_NetRefreshActive = 0;
 static volatile LONG g_NetRadioState = TRUE;
 static PVOID volatile g_NetRefreshWindow = NULL;
+
+static BOOL
+TfyWriteExact(HANDLE Pipe, const VOID *Buffer, DWORD Length)
+{
+    const BYTE *Cursor = (const BYTE *)Buffer;
+
+    while (Length)
+    {
+        DWORD Written = 0;
+        if (!WriteFile(Pipe, Cursor, Length, &Written, NULL) || Written == 0)
+            return FALSE;
+        Cursor += Written;
+        Length -= Written;
+    }
+    return TRUE;
+}
+
+static BOOL
+TfyReadExact(HANDLE Pipe, VOID *Buffer, DWORD Length)
+{
+    BYTE *Cursor = (BYTE *)Buffer;
+
+    while (Length)
+    {
+        DWORD Read = 0;
+        if (!ReadFile(Pipe, Cursor, Length, &Read, NULL) || Read == 0)
+            return FALSE;
+        Cursor += Read;
+        Length -= Read;
+    }
+    return TRUE;
+}
+
+static BOOL
+TfyVpnPipeTransfer(LIBERNT_VPN_REQUEST *Request, LIBERNT_VPN_REPLY *Reply)
+{
+    HANDLE Pipe;
+    DWORD Error;
+
+    Request->Size = sizeof(*Request);
+    Request->Version = LIBERNT_VPN_PROTOCOL_VERSION;
+    Pipe = CreateFileW(LIBERNT_VPN_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                       OPEN_EXISTING, FILE_FLAG_WRITE_THROUGH, NULL);
+    if (Pipe == INVALID_HANDLE_VALUE)
+        return FALSE;
+    Error = NO_ERROR;
+    if (!TfyWriteExact(Pipe, Request, sizeof(*Request)) ||
+        !TfyReadExact(Pipe, Reply, sizeof(*Reply)))
+        Error = GetLastError() ? GetLastError() : ERROR_INVALID_DATA;
+    CloseHandle(Pipe);
+    return Error == NO_ERROR && Reply->Size == sizeof(*Reply) &&
+           Reply->Version == LIBERNT_VPN_PROTOCOL_VERSION && Reply->Error == NO_ERROR &&
+           Reply->ProfileCount <= LIBERNT_VPN_MAX_PROFILES;
+}
+
+static VOID
+TfyCollectVpnRows(TFYNETCACHE *pCache)
+{
+    LIBERNT_VPN_REQUEST Request;
+    LIBERNT_VPN_REPLY *Reply;
+
+    Reply = (LIBERNT_VPN_REPLY *)HeapAlloc(hProcessHeap, HEAP_ZERO_MEMORY, sizeof(*Reply));
+    if (!Reply)
+        return;
+    ZeroMemory(&Request, sizeof(Request));
+    Request.Operation = LiberntVpnEnumerateProfiles;
+    if (TfyVpnPipeTransfer(&Request, Reply))
+    {
+        for (ULONG Index = 0; Index < Reply->ProfileCount && pCache->nVpn < _countof(pCache->Vpn); Index++)
+        {
+            const LIBERNT_VPN_PROFILE *Profile = &Reply->Profiles[Index];
+            TFYNETROW *Row = &pCache->Vpn[pCache->nVpn++];
+
+            ZeroMemory(Row, sizeof(*Row));
+            Row->nType = 4;
+            Row->ifGuid = Profile->Id;
+            Row->profileFlags = Profile->Flags;
+            Row->bConnected = Profile->State == LiberntVpnConnected;
+            StringCchCopyW(Row->szName, _countof(Row->szName), Profile->Name);
+            StringCchCopyW(Row->szStatus, _countof(Row->szStatus),
+                           Row->bConnected ? L"Connected" : L"Not connected");
+        }
+    }
+    HeapFree(hProcessHeap, 0, Reply);
+}
 
 static VOID
 TfyCollectAdapterRows(TFYNETCACHE *pCache)
@@ -7628,6 +7723,7 @@ TfyNetworkRefreshThread(LPVOID lpParameter)
 
     ZeroMemory(&Cache, sizeof(Cache));
     TfyCollectAdapterRows(&Cache);
+    TfyCollectVpnRows(&Cache);
     TfyCollectWlanRows(&Cache, pRefresh->bScan);
     Cache.bValid = TRUE;
 
@@ -8006,14 +8102,16 @@ public:
         WCHAR szKeep[128];
         StringCchCopyW(szKeep, _countof(szKeep), m_szSelName);
         BOOL bRestore = TRUE;
-        DWORD nWlanUp = 0, nWireUp = 0;
+        DWORD nWlanUp = 0, nWireUp = 0, nVpnUp = 0;
         m_Rows.SetCount(0);
         AcquireSRWLockShared(&g_NetCacheLock);
         for (DWORD k = 0; k < g_NetCache.nWlan; k++)
             nWlanUp += !!g_NetCache.Wlan[k].bConnected;
         for (DWORD k = 0; k < g_NetCache.nAdapters; k++)
             nWireUp += !!g_NetCache.Adapters[k].bConnected;
-        if (nWlanUp || nWireUp)
+        for (DWORD k = 0; k < g_NetCache.nVpn; k++)
+            nVpnUp += !!g_NetCache.Vpn[k].bConnected;
+        if (nWlanUp || nWireUp || nVpnUp)
         {
             AddSection(L"Currently connected to:");
             for (DWORD k = 0; k < g_NetCache.nWlan; k++)
@@ -8021,10 +8119,15 @@ public:
                 if (g_NetCache.Wlan[k].bConnected)
                     m_Rows.Add(g_NetCache.Wlan[k]);
             }
-            for (DWORD k = 0; !nWlanUp && k < g_NetCache.nAdapters; k++)
+            for (DWORD k = 0; !nWlanUp && !nVpnUp && k < g_NetCache.nAdapters; k++)
             {
                 if (g_NetCache.Adapters[k].bConnected)
                     m_Rows.Add(g_NetCache.Adapters[k]);
+            }
+            for (DWORD k = 0; k < g_NetCache.nVpn; k++)
+            {
+                if (g_NetCache.Vpn[k].bConnected)
+                    m_Rows.Add(g_NetCache.Vpn[k]);
             }
         }
         else if (g_NetCache.bValid)
@@ -8033,6 +8136,15 @@ public:
             ZeroMemory(&row, sizeof(row));
             StringCchCopyW(row.szName, _countof(row.szName), L"No connection");
             m_Rows.Add(row);
+        }
+        if (g_NetCache.nVpn)
+        {
+            AddSection(L"VPN");
+            for (DWORD k = 0; k < g_NetCache.nVpn; k++)
+            {
+                if (!g_NetCache.Vpn[k].bConnected)
+                    m_Rows.Add(g_NetCache.Vpn[k]);
+            }
         }
         m_iWlanFirst = (int)m_Rows.GetCount();
         if (g_NetCache.nWlan > nWlanUp)
@@ -8063,7 +8175,7 @@ public:
         {
             for (SIZE_T i = 0; i < m_Rows.GetCount(); i++)
             {
-                if (m_Rows[i].nType == 2 && !wcscmp(m_Rows[i].szName, szKeep))
+                if (TfyIsSelectableNetworkRow(m_Rows[i]) && !wcscmp(m_Rows[i].szName, szKeep))
                 {
                     m_iSel = (int)i;
                     break;
@@ -8080,7 +8192,8 @@ public:
         {
             for (SIZE_T i = 0; i < m_Rows.GetCount(); i++)
             {
-                if (m_Rows[i].nType == 2 && !wcscmp(m_Rows[i].szName, szKeep) && !m_Rows[i].bConnected)
+                if (TfyIsSelectableNetworkRow(m_Rows[i]) && !wcscmp(m_Rows[i].szName, szKeep) &&
+                    !m_Rows[i].bConnected)
                     StringCchCopyW(m_Rows[i].szStatus, _countof(m_Rows[i].szStatus), L"Connecting...");
             }
         }
@@ -8161,7 +8274,7 @@ public:
             SetRectEmpty(&row.rcReveal);
             SetRectEmpty(&row.rcInfo);
             SetRectEmpty(&row.rcForget);
-            if (row.nType != 2)
+            if (!TfyIsSelectableNetworkRow(row))
                 continue;
             if ((int)i >= m_iWlanFirst)
             {
@@ -8191,7 +8304,7 @@ public:
                 }
                 else
                 {
-                    if (!row.bConnected)
+                    if (!row.bConnected && row.nType == 2)
                     {
                         SetRect(&row.rcCheck, Sc(52), yb, cx - Sc(24), yb + Sc(24));
                         yb += Sc(30);
@@ -8290,7 +8403,7 @@ public:
         {
             TFYNETROW &row = m_Rows[i];
             int nRowH = (row.nType == 3) ? Sc(28) : (row.nType == 2) ? Sc(40) : Sc(46);
-            BOOL bExpanded = (row.nType == 2 && (int)i == m_iSel);
+            BOOL bExpanded = (TfyIsSelectableNetworkRow(row) && (int)i == m_iSel);
             if (row.nType == 2 && (int)i >= m_iWlanFirst)
             {
                 int nThis = nWlanIdx++;
@@ -8327,7 +8440,7 @@ public:
                 }
                 else
                 {
-                    if (!row.bConnected)
+                    if (!row.bConnected && row.nType == 2)
                     {
                         SetRect(&row.rcCheck, Sc(46), yb + Sc(4), m_size.cx - Sc(20), yb + Sc(24));
                         yb += Sc(26);
@@ -8636,6 +8749,22 @@ public:
         if (i < 0 || i >= (int)m_Rows.GetCount())
             return;
         TFYNETROW &row = m_Rows[i];
+        if (row.nType == 4)
+        {
+            LIBERNT_VPN_REQUEST Request;
+            LIBERNT_VPN_REPLY Reply;
+
+            ZeroMemory(&Request, sizeof(Request));
+            ZeroMemory(&Reply, sizeof(Reply));
+            Request.Operation = LiberntVpnConnect;
+            Request.ProfileId = row.ifGuid;
+            Request.ProfileFlags = row.profileFlags;
+            if (!TfyVpnPipeTransfer(&Request, &Reply))
+                StringCchCopyW(row.szStatus, _countof(row.szStatus), L"VPN connection failed");
+            TfyQueueNetworkRefresh(m_hWnd, FALSE);
+            Relayout();
+            return;
+        }
         if (row.nType != 2 || !LoadWlan() || !m_pfnConnect)
             return;
         if (IsEnterprise(row) && !row.bHasProfile)
@@ -8702,6 +8831,11 @@ public:
         if (i < 0 || i >= (int)m_Rows.GetCount())
             return;
         TFYNETROW &row = m_Rows[i];
+        if (row.nType == 4)
+        {
+            DisconnectRow(i);
+            return;
+        }
         if (row.nType != 2 || !LoadWlan() || !m_pfnDisconnect)
             return;
         m_bConnecting = FALSE;
@@ -8753,6 +8887,22 @@ public:
         if (i < 0 || i >= (int)m_Rows.GetCount())
             return;
         TFYNETROW &row = m_Rows[i];
+        if (row.nType == 4)
+        {
+            LIBERNT_VPN_REQUEST Request;
+            LIBERNT_VPN_REPLY Reply;
+
+            ZeroMemory(&Request, sizeof(Request));
+            ZeroMemory(&Reply, sizeof(Reply));
+            Request.Operation = LiberntVpnDisconnect;
+            Request.ProfileId = row.ifGuid;
+            Request.ProfileFlags = row.profileFlags;
+            if (!TfyVpnPipeTransfer(&Request, &Reply))
+                StringCchCopyW(row.szStatus, _countof(row.szStatus), L"VPN disconnect failed");
+            TfyQueueNetworkRefresh(m_hWnd, FALSE);
+            Relayout();
+            return;
+        }
         if (row.nType != 2 || !LoadWlan() || !m_pfnDisconnect)
             return;
         m_pfnDisconnect(m_hWlan, &row.ifGuid, NULL);
@@ -8932,7 +9082,7 @@ public:
             RECT rcName;
             UINT nWifi;
 
-            if (row.nType != 2 || IsRectEmpty(&row.rc))
+            if (!TfyIsSelectableNetworkRow(row) || IsRectEmpty(&row.rc))
                 continue;
 
             if (bExpanded || bHot)
@@ -8948,7 +9098,9 @@ public:
 
             cyMid = row.rc.top + nHeadH / 2;
             SetRect(&rcIcon, row.rc.left + Sc(12), cyMid - Sc(10), row.rc.left + Sc(32), cyMid + Sc(10));
-            if (row.bSecure)
+            if (row.nType == 4)
+                nWifi = IDI_FLU_GLOBE;
+            else if (row.bSecure)
                 nWifi = row.nSignal >= 75 ? IDI_FLU_WIFI1_LOCK :
                         row.nSignal >= 50 ? IDI_FLU_WIFI2_LOCK :
                         row.nSignal >= 25 ? IDI_FLU_WIFI3_LOCK : IDI_FLU_WIFI4_LOCK;
@@ -8960,7 +9112,7 @@ public:
 
             SetRect(&rcName, row.rc.left + Sc(44), row.rc.top, row.bConnected ? row.rcInfo.left - Sc(8) : row.rc.right - Sc(12),
                     row.rc.top + nHeadH);
-            if (row.bHasProfile)
+            if (row.bHasProfile && row.nType == 2)
             {
                 RECT rcSaved = { rcName.right - Sc(16), cyMid - Sc(8), rcName.right, cyMid + Sc(8) };
 
@@ -8997,7 +9149,7 @@ public:
 
             if (!bExpanded)
                 continue;
-            if (m_bPassMode)
+            if (m_bPassMode && row.nType == 2)
             {
                 RECT rcPrompt = { row.rcEdit.left, row.rc.top + nHeadH, row.rcEdit.right, row.rcEdit.top };
                 RECT rcEditFrame = row.rcEdit;
@@ -9015,7 +9167,7 @@ public:
             }
             else
             {
-                if (!row.bConnected)
+                if (!row.bConnected && row.nType == 2)
                     DrawCheck(hdc, &row.rcCheck, m_bAutoConnect, L"Connect automatically", m_iHotBtn == 3);
                 DrawButton(hdc, &row.rcButton, RowButtonText(row),
                            m_iHotBtn == 1, !row.bConnected && !IsConnectingRow(row));

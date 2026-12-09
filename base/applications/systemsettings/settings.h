@@ -59,6 +59,7 @@ enum class PageId
     WiFiKnown,
     Adapter,
     Proxy,
+    VPN,
     NetworkAdvanced,
     Personalization,
     Background,
@@ -405,6 +406,7 @@ void BuildWiFi(PageBuilder &page);
 void BuildWiFiKnown(PageBuilder &page);
 void BuildAdapter(PageBuilder &page);
 void BuildProxy(PageBuilder &page);
+void BuildVPN(PageBuilder &page);
 void BuildNetworkAdvanced(PageBuilder &page);
 void BuildPersonalization(PageBuilder &page);
 void BuildBackground(PageBuilder &page);

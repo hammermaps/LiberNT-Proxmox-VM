@@ -24,6 +24,7 @@ add_pch(iphlpapi_native iphlpapi_private.h NATIVE_SOURCE)
 
 list(APPEND SOURCE
     icmp.c
+    dns_settings.c
     iphlpapi_reactos.c
     iphlpapi_main.c
     media.c

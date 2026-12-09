@@ -12,10 +12,37 @@
  *   CSH 01/08-2000 Created
  */
 
+#include <ntifs.h>
+#include <netioapi.h>
 #include "precomp.h"
 
 #include <nldef.h>
 #include <tcpip_undoc.h>
+
+VOID NTAPI NetioNotifyRouteChange(ADDRESS_FAMILY Family, const MIB_IPFORWARD_ROW2 *Row,
+                                  MIB_NOTIFICATION_TYPE NotificationType);
+
+static VOID
+RouterNotifyFibeChange(_In_ PFIB_ENTRY Fibe, _In_ MIB_NOTIFICATION_TYPE NotificationType)
+{
+    MIB_IPFORWARD_ROW2 Row;
+
+    if (Fibe->NetworkAddress.Type != IP_ADDRESS_V4 || Fibe->Netmask.Type != IP_ADDRESS_V4 ||
+        Fibe->Router->Address.Type != IP_ADDRESS_V4)
+        return;
+    RtlZeroMemory(&Row, sizeof(Row));
+    Row.InterfaceIndex = Fibe->Router->Interface->Index;
+    Row.DestinationPrefix.Prefix.si_family = AF_INET;
+    Row.DestinationPrefix.Prefix.Ipv4.sin_addr.s_addr = Fibe->NetworkAddress.Address.IPv4Address;
+    Row.DestinationPrefix.PrefixLength = (UINT8)AddrCountPrefixBits(&Fibe->Netmask);
+    Row.NextHop.si_family = AF_INET;
+    Row.NextHop.Ipv4.sin_addr.s_addr = Fibe->Router->Address.Address.IPv4Address;
+    Row.Metric = Fibe->Metric + IPInterfaceMetric(Fibe->Router->Interface);
+    Row.Protocol = MIB_IPPROTO_NETMGMT;
+    Row.ValidLifetime = MAXULONG;
+    Row.PreferredLifetime = MAXULONG;
+    NetioNotifyRouteChange(AF_INET, &Row, NotificationType);
+}
 
 LIST_ENTRY FIBListHead;
 KSPIN_LOCK FIBLock;
@@ -115,6 +142,8 @@ VOID DestroyFIBE(
  */
 {
     TI_DbgPrint(DEBUG_ROUTER, ("Called. FIBE (0x%X).\n", FIBE));
+
+    RouterNotifyFibeChange(FIBE, MibDeleteInstance);
 
     /* Unlink the FIB entry from the list */
     RemoveEntryList(&FIBE->ListEntry);
@@ -303,6 +332,7 @@ PFIB_ENTRY RouterAddRoute(
     TcpipInterlockedInsertTailList(&FIBListHead, &FIBE->ListEntry, &FIBLock);
 
     TiSignalChange();
+    RouterNotifyFibeChange(FIBE, MibAddInstance);
     return FIBE;
 }
 

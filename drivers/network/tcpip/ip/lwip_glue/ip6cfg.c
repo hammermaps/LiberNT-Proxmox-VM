@@ -5,6 +5,8 @@
  * COPYRIGHT:   Copyright 2026 Ahmed ARIF <arif193@gmail.com>
  */
 
+#include <ntifs.h>
+#include <netioapi.h>
 #include <lwip/netif.h>
 #include <lwip/tcpip.h>
 #include <lwip/raw.h>
@@ -22,6 +24,9 @@
 #include <bcrypt.h>
 #include <nldef.h>
 #include <tcpip_undoc.h>
+
+VOID NTAPI NetioNotifyRouteChange(ADDRESS_FAMILY Family, const MIB_IPFORWARD_ROW2 *Row,
+                                  MIB_NOTIFICATION_TYPE NotificationType);
 #include <ntstrsafe.h>
 
 #define LIB_IP6_ROUTES 64
@@ -62,6 +67,39 @@ typedef struct _LIB_IP6_ROUTE
     BOOLEAN Publish;
     BOOLEAN Implicit;
 } LIB_IP6_ROUTE, *PLIB_IP6_ROUTE;
+
+static VOID
+LibIP6NotifyRouteChange(PLIB_IP6_ROUTE Route, MIB_NOTIFICATION_TYPE NotificationType)
+{
+    PIP_INTERFACE Interface = Route->Netif ? Route->Netif->state : NULL;
+    MIB_IPFORWARD_ROW2 Row;
+
+    if (!Interface)
+        return;
+    RtlZeroMemory(&Row, sizeof(Row));
+    Row.InterfaceIndex = Interface->Index;
+    Row.DestinationPrefix.Prefix.si_family = AF_INET6;
+    RtlCopyMemory(&Row.DestinationPrefix.Prefix.Ipv6.sin6_addr, Route->Prefix.addr,
+                  sizeof(Row.DestinationPrefix.Prefix.Ipv6.sin6_addr));
+    Row.DestinationPrefix.Prefix.Ipv6.sin6_scope_id = netif_get_index(Route->Netif);
+    Row.DestinationPrefix.PrefixLength = (UINT8)Route->PrefixLength;
+    Row.NextHop.si_family = AF_INET6;
+    RtlCopyMemory(&Row.NextHop.Ipv6.sin6_addr, Route->NextHop.addr, sizeof(Row.NextHop.Ipv6.sin6_addr));
+    Row.NextHop.Ipv6.sin6_scope_id = netif_get_index(Route->Netif);
+    Row.SitePrefixLength = (UCHAR)Route->PrefixLength;
+    Row.ValidLifetime = Route->ValidLifetime;
+    Row.PreferredLifetime = Route->PreferredLifetime;
+    Row.Metric = Route->Metric;
+    Row.Protocol = (NL_ROUTE_PROTOCOL)Route->Protocol;
+    NetioNotifyRouteChange(AF_INET6, &Row, NotificationType);
+}
+
+static VOID
+LibIP6RemoveRoute(PLIB_IP6_ROUTE Route)
+{
+    LibIP6NotifyRouteChange(Route, MibDeleteInstance);
+    RtlZeroMemory(Route, sizeof(*Route));
+}
 
 typedef struct _LIB_IP6_ADDRESS_INFO
 {
@@ -228,7 +266,7 @@ LibIP6RouteUsable(PLIB_IP6_ROUTE Route)
         return FALSE;
     if (Route->Expiry != LIB_IP6_INFINITE && Route->Expiry <= LibIP6Now())
     {
-        RtlZeroMemory(Route, sizeof(*Route));
+        LibIP6RemoveRoute(Route);
         return FALSE;
     }
     return netif_is_up(Route->Netif) && netif_is_link_up(Route->Netif);
@@ -594,7 +632,7 @@ LibIP6AllocateRoute(VOID)
         PLIB_IP6_ROUTE Route = &LibIP6Routes[i];
 
         if (Route->Netif && Route->Expiry != LIB_IP6_INFINITE && Route->Expiry <= LibIP6Now())
-            RtlZeroMemory(Route, sizeof(*Route));
+            LibIP6RemoveRoute(Route);
         if (!Route->Netif)
             return Route;
     }
@@ -628,6 +666,7 @@ LibIP6StoreRoute(struct netif *Netif, const ip6_addr_t *Prefix, ULONG PrefixLeng
     Route->PreferredLifetime = PreferredLifetime;
     Route->Expiry = LibIP6Expiry(ValidLifetime);
     nd6_clear_destination_cache();
+    LibIP6NotifyRouteChange(Route, MibAddInstance);
     return Route;
 }
 
@@ -663,7 +702,7 @@ LibIP6DropImplicitRoute(struct netif *Netif, PLIB_IP6_ADDRESS_INFO Info)
     Route = LibIP6FindRouteEntry(Netif, &Prefix, Info->PrefixLength, &Any);
     if (Route && Route->Implicit)
     {
-        RtlZeroMemory(Route, sizeof(*Route));
+        LibIP6RemoveRoute(Route);
         nd6_clear_destination_cache();
     }
 }
@@ -743,7 +782,7 @@ LibIP6QueryConfigRoutes(struct lib_ip6_query *Query, struct netif *Netif)
             continue;
         if (Route->Expiry != LIB_IP6_INFINITE && Route->Expiry <= LibIP6Now())
         {
-            RtlZeroMemory(Route, sizeof(*Route));
+            LibIP6RemoveRoute(Route);
             continue;
         }
         if (Route->Implicit && LibIP6PrefixAdvertised(Netif, &Route->Prefix, Route->PrefixLength))
@@ -1682,7 +1721,7 @@ LibIP6RaRecv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *ad
 
                     if (Route)
                     {
-                        RtlZeroMemory(Route, sizeof(*Route));
+                        LibIP6RemoveRoute(Route);
                         nd6_clear_destination_cache();
                     }
                 }
@@ -1945,7 +1984,7 @@ LibIP6SetRouteCallback(void *arg)
             Msg->Status = STATUS_NOT_FOUND;
             return;
         }
-        RtlZeroMemory(Route, sizeof(*Route));
+        LibIP6RemoveRoute(Route);
         nd6_clear_destination_cache();
         Msg->Status = STATUS_SUCCESS;
         return;
@@ -2017,7 +2056,7 @@ LibIP6ForgetRouterState(struct netif *Netif, PLIB_IP6_RA_INFO Info)
     for (i = 0; i < LIB_IP6_ROUTES; i++)
     {
         if (LibIP6Routes[i].Netif == Netif && LibIP6Routes[i].Origin == NlroRouterAdvertisement)
-            RtlZeroMemory(&LibIP6Routes[i], sizeof(LibIP6Routes[i]));
+            LibIP6RemoveRoute(&LibIP6Routes[i]);
     }
     Info->Seen = FALSE;
     Info->Managed = FALSE;

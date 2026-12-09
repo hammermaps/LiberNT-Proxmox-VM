@@ -16,9 +16,266 @@
 #include <netcfgn_undoc.h>
 #include <setupapi.h>
 #include <cfgmgr32.h>
+#include <commdlg.h>
+#include <libernt/vpnmanager.h>
 #include <algorithm>
 
 #define EXPLORER_KEY L"Software\\ReactOS\\Explorer"
+
+static BOOL
+VpnPipeWrite(HANDLE Pipe, const VOID *Buffer, DWORD Length)
+{
+    const BYTE *Cursor = (const BYTE *)Buffer;
+
+    while (Length)
+    {
+        DWORD Written = 0;
+        if (!WriteFile(Pipe, Cursor, Length, &Written, NULL) || Written == 0)
+            return FALSE;
+        Cursor += Written;
+        Length -= Written;
+    }
+    return TRUE;
+}
+
+static BOOL
+VpnPipeRead(HANDLE Pipe, VOID *Buffer, DWORD Length)
+{
+    BYTE *Cursor = (BYTE *)Buffer;
+
+    while (Length)
+    {
+        DWORD Read = 0;
+        if (!ReadFile(Pipe, Cursor, Length, &Read, NULL) || Read == 0)
+            return FALSE;
+        Cursor += Read;
+        Length -= Read;
+    }
+    return TRUE;
+}
+
+static DWORD
+VpnSendRequest(LIBERNT_VPN_REQUEST *Request, const BYTE *Configuration, LIBERNT_VPN_REPLY *Reply)
+{
+    HANDLE Pipe;
+    DWORD Error;
+
+    Request->Size = sizeof(*Request);
+    Request->Version = LIBERNT_VPN_PROTOCOL_VERSION;
+    Pipe = CreateFileW(LIBERNT_VPN_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, NULL,
+                       OPEN_EXISTING, FILE_FLAG_WRITE_THROUGH, NULL);
+    if (Pipe == INVALID_HANDLE_VALUE)
+        return GetLastError();
+    if (!VpnPipeWrite(Pipe, Request, sizeof(*Request)) ||
+        (Request->ConfigurationBytes &&
+         (!Configuration || !VpnPipeWrite(Pipe, Configuration, Request->ConfigurationBytes))) ||
+        !VpnPipeRead(Pipe, Reply, sizeof(*Reply)))
+    {
+        Error = GetLastError();
+        CloseHandle(Pipe);
+        return Error ? Error : ERROR_INVALID_DATA;
+    }
+    CloseHandle(Pipe);
+    if (Reply->Size != sizeof(*Reply) || Reply->Version != LIBERNT_VPN_PROTOCOL_VERSION)
+        return ERROR_INVALID_DATA;
+    return Reply->Error;
+}
+
+static void
+VpnRunRequest(SettingsHost *Host, const LIBERNT_VPN_REQUEST &Request,
+              const std::vector<BYTE> &Configuration = std::vector<BYTE>())
+{
+    DWORD *Error = new DWORD(ERROR_SUCCESS);
+    LIBERNT_VPN_REQUEST Copy = Request;
+    std::vector<BYTE> Data = Configuration;
+
+    Host->RunJob([Copy, Data, Error]() mutable
+    {
+        LIBERNT_VPN_REPLY Reply;
+        ZeroMemory(&Reply, sizeof(Reply));
+        Copy.ConfigurationBytes = (ULONG)Data.size();
+        *Error = VpnSendRequest(&Copy, Data.empty() ? NULL : Data.data(), &Reply);
+        SecureZeroMemory(Data.data(), Data.size());
+    }, [Host, Error]()
+    {
+        if (*Error != ERROR_SUCCESS)
+            ShowError(Host->Window(), *Error);
+        Host->Refresh();
+        delete Error;
+    });
+}
+
+static bool
+VpnImportProfile(SettingsHost *Host)
+{
+    OPENFILENAMEW Dialog;
+    WCHAR FileName[MAX_PATH];
+    HANDLE File;
+    LARGE_INTEGER FileSize;
+    std::vector<BYTE> Configuration;
+    LIBERNT_VPN_REQUEST Request;
+    LIBERNT_VPN_REPLY Reply;
+    DWORD Read;
+    DWORD Error;
+    int ScopeChoice;
+    WCHAR *Name;
+    WCHAR *Extension;
+
+    ZeroMemory(&Dialog, sizeof(Dialog));
+    ZeroMemory(FileName, sizeof(FileName));
+    Dialog.lStructSize = sizeof(Dialog);
+    Dialog.hwndOwner = Host->Window();
+    Dialog.lpstrFilter = L"WireGuard configuration (*.conf)\0*.conf\0All files (*.*)\0*.*\0\0";
+    Dialog.lpstrFile = FileName;
+    Dialog.nMaxFile = ARRAYSIZE(FileName);
+    Dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+    if (!GetOpenFileNameW(&Dialog))
+        return false;
+    File = CreateFileW(FileName, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL, NULL);
+    if (File == INVALID_HANDLE_VALUE)
+    {
+        ShowError(Host->Window(), GetLastError());
+        return false;
+    }
+    if (!GetFileSizeEx(File, &FileSize))
+    {
+        Error = GetLastError();
+        CloseHandle(File);
+        ShowError(Host->Window(), Error);
+        return false;
+    }
+    if (FileSize.QuadPart <= 0 || FileSize.QuadPart > LIBERNT_VPN_MAX_CONFIGURATION_BYTES)
+    {
+        CloseHandle(File);
+        ShowError(Host->Window(), ERROR_FILE_TOO_LARGE);
+        return false;
+    }
+    Configuration.resize((SIZE_T)FileSize.QuadPart);
+    if (!ReadFile(File, Configuration.data(), (DWORD)Configuration.size(), &Read, NULL) ||
+        Read != Configuration.size())
+    {
+        Error = GetLastError();
+        CloseHandle(File);
+        SecureZeroMemory(Configuration.data(), Configuration.size());
+        ShowError(Host->Window(), Error ? Error : ERROR_INVALID_DATA);
+        return false;
+    }
+    CloseHandle(File);
+    ZeroMemory(&Request, sizeof(Request));
+    ZeroMemory(&Reply, sizeof(Reply));
+    if (CoCreateGuid(&Request.ProfileId) != S_OK)
+    {
+        SecureZeroMemory(Configuration.data(), Configuration.size());
+        ShowError(Host->Window(), ERROR_GEN_FAILURE);
+        return false;
+    }
+    Request.Operation = LiberntVpnSaveProfile;
+    Request.StartupMode = LiberntVpnStartupDisabled;
+    StringCchCopyW(Request.ProviderId, ARRAYSIZE(Request.ProviderId), L"wireguard");
+    Name = PathFindFileNameW(FileName);
+    StringCchCopyW(Request.Name, ARRAYSIZE(Request.Name), Name ? Name : FileName);
+    Extension = StrRChrW(Request.Name, NULL, L'.');
+    if (Extension)
+        *Extension = UNICODE_NULL;
+    ScopeChoice = MessageBoxW(Host->Window(), Str(IDS_VPN_BEFORE_LOGON_PROMPT).c_str(),
+                              Str(IDS_PAGE_VPN).c_str(), MB_YESNOCANCEL | MB_ICONQUESTION);
+    if (ScopeChoice == IDCANCEL)
+    {
+        SecureZeroMemory(Configuration.data(), Configuration.size());
+        return false;
+    }
+    if (ScopeChoice == IDYES)
+    {
+        Request.ProfileFlags = LIBERNT_VPN_PROFILE_SYSTEM_SCOPE;
+        Request.StartupMode = LiberntVpnStartupSystem;
+    }
+    else
+        Request.StartupMode = LiberntVpnStartupDisabled;
+    Error = VpnSendRequest(&Request, Configuration.data(), &Reply);
+    SecureZeroMemory(Configuration.data(), Configuration.size());
+    if (Error != ERROR_SUCCESS)
+    {
+        ShowError(Host->Window(), Error);
+        return false;
+    }
+    Host->Refresh();
+    return true;
+}
+
+static void
+BuildVPN(PageBuilder &page)
+{
+    if (page.Indexing)
+    {
+        page.Group(Str(IDS_PAGE_VPN));
+        page.Info(Str(IDS_VPN_DESC), std::wstring());
+        return;
+    }
+    page.Group(Str(IDS_PAGE_VPN));
+    SettingsHost *host = page.Host;
+    page.Button(Str(IDS_VPN_ADD), Str(IDS_VPN_ADD_DESC), L"add_20_regular", Str(IDS_VPN_ADD),
+                [host](int) { VpnImportProfile(host); });
+    LIBERNT_VPN_REQUEST Request;
+    LIBERNT_VPN_REPLY *Reply = (LIBERNT_VPN_REPLY *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Reply));
+    if (!Reply)
+    {
+        page.Info(Str(IDS_VPN_SERVICE_MISSING), std::wstring());
+        return;
+    }
+    ZeroMemory(&Request, sizeof(Request));
+    Request.Operation = LiberntVpnEnumerateProfiles;
+    DWORD Error = VpnSendRequest(&Request, NULL, Reply);
+    if (Error != ERROR_SUCCESS)
+    {
+        page.Info(Str(IDS_VPN_SERVICE_MISSING), Win32Message(Error));
+        HeapFree(GetProcessHeap(), 0, Reply);
+        return;
+    }
+    for (ULONG Index = 0; Index < Reply->ProfileCount && Index < LIBERNT_VPN_MAX_PROFILES; Index++)
+    {
+        const LIBERNT_VPN_PROFILE Profile = Reply->Profiles[Index];
+        LIBERNT_VPN_REQUEST Action;
+        ZeroMemory(&Action, sizeof(Action));
+        Action.ProfileId = Profile.Id;
+        Action.ProfileFlags = Profile.Flags;
+        Action.Operation = Profile.State == LiberntVpnConnected ? LiberntVpnDisconnect : LiberntVpnConnect;
+        page.Info(Profile.Name, Str(Profile.State == LiberntVpnConnected ? IDS_VPN_CONNECTED : IDS_VPN_DISCONNECTED),
+                  L"shield_task_20_regular");
+        page.Button(Str(Profile.State == LiberntVpnConnected ? IDS_VPN_DISCONNECT : IDS_VPN_CONNECT),
+                    Profile.Name, L"plug_connected_20_regular",
+                    Str(Profile.State == LiberntVpnConnected ? IDS_VPN_DISCONNECT : IDS_VPN_CONNECT),
+                    [host = page.Host, Action](int) { VpnRunRequest(host, Action); });
+        if (Profile.Flags & LIBERNT_VPN_PROFILE_SYSTEM_SCOPE)
+        {
+            page.Choice(Str(IDS_VPN_STARTUP), Str(IDS_VPN_STARTUP_DESC), L"power_20_regular",
+                        {Str(IDS_VPN_MANUAL), Str(IDS_VPN_BEFORE_LOGON)},
+                        Profile.StartupMode == LiberntVpnStartupSystem ? 1 : 0,
+                        [host = page.Host, Action](int Mode) mutable
+                        {
+                            Action.Operation = LiberntVpnSetStartupMode;
+                            Action.StartupMode = Mode ? LiberntVpnStartupSystem : LiberntVpnStartupDisabled;
+                            VpnRunRequest(host, Action);
+                        });
+        }
+        else
+        {
+            page.Choice(Str(IDS_VPN_STARTUP), Str(IDS_VPN_STARTUP_DESC), L"power_20_regular",
+                        {Str(IDS_VPN_MANUAL), Str(IDS_VPN_AT_LOGON)},
+                        Profile.StartupMode == LiberntVpnStartupLogon ? 1 : 0,
+                        [host = page.Host, Action](int Mode) mutable
+                        {
+                            Action.Operation = LiberntVpnSetStartupMode;
+                            Action.StartupMode = Mode ? LiberntVpnStartupLogon : LiberntVpnStartupDisabled;
+                            VpnRunRequest(host, Action);
+                        });
+        }
+        Action.Operation = LiberntVpnDeleteProfile;
+        page.Button(Str(IDS_VPN_DELETE), Profile.Name, L"delete_20_regular", Str(IDS_VPN_DELETE),
+                    [host = page.Host, Action](int) { VpnRunRequest(host, Action); });
+    }
+    HeapFree(GetProcessHeap(), 0, Reply);
+}
 
 class WlanSession
 {
@@ -222,6 +479,7 @@ BuildNetwork(PageBuilder &page)
         row.Value = page.Indexing ? std::wstring() : Str(wifiOn ? IDS_ON : IDS_OFF);
         row.Keywords = Str(IDS_WIFI_KEYWORDS);
     }
+    page.Navigate(Str(IDS_PAGE_VPN), Str(IDS_VPN_DESC), L"shield_task_20_regular", PageId::VPN);
     for (const IP_ADAPTER_ADDRESSES *adapter = table.empty() ? NULL : (const IP_ADAPTER_ADDRESSES *)table.data();
          adapter; adapter = adapter->Next)
     {

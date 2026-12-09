@@ -796,5 +796,21 @@
 #define IDS_REMOTE_DESKTOP_OPENH264_CONFIRM_ACTION 874
 #define IDS_REMOTE_DESKTOP_OPENH264_LICENSE 875
 #define IDS_REMOTE_DESKTOP_OPENH264_LICENSE_DESC 876
+#define IDS_PAGE_VPN                  877
+#define IDS_VPN_DESC                  878
+#define IDS_VPN_ADD                   879
+#define IDS_VPN_ADD_DESC              880
+#define IDS_VPN_CONNECT               881
+#define IDS_VPN_DISCONNECT            882
+#define IDS_VPN_DELETE                883
+#define IDS_VPN_STARTUP               884
+#define IDS_VPN_STARTUP_DESC          885
+#define IDS_VPN_MANUAL                886
+#define IDS_VPN_AT_LOGON              887
+#define IDS_VPN_BEFORE_LOGON          888
+#define IDS_VPN_CONNECTED             889
+#define IDS_VPN_DISCONNECTED          890
+#define IDS_VPN_SERVICE_MISSING       891
+#define IDS_VPN_BEFORE_LOGON_PROMPT   892
 
 #define IDR_OPENH264_LICENSE           2001
