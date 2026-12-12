@@ -10,6 +10,8 @@
 #define NDEBUG
 #include <debug.h>
 
+/* Enable EHCI trace channel for noisy chatty logs in DBG builds */
+/* Intentionally NOT defining NDEBUG_EHCI_TRACE so DPRINT_EHCI is active */
 #define NDEBUG_EHCI_TRACE
 #include "dbg_ehci.h"
 
@@ -1058,6 +1060,15 @@ EHCI_InitializeSchedule(IN PEHCI_EXTENSION EhciExtension,
     WRITE_REGISTER_ULONG(&OperationalRegs->AsyncListBase,
                          NextLink.AsULONG);
 
+#if DBG
+    {
+        ULONG seg = READ_REGISTER_ULONG(&OperationalRegs->SegmentSelector);
+        ULONG plb = READ_REGISTER_ULONG(&OperationalRegs->PeriodicListBase);
+        ULONG alb = READ_REGISTER_ULONG(&OperationalRegs->AsyncListBase);
+        DPRINT_EHCI("EHCI_InitializeSchedule: CTRLDSSegment=0x%08lx PLB=0x%08lx ALB=0x%08lx\n", seg, plb, alb);
+    }
+#endif
+
     return MP_STATUS_SUCCESS;
 }
 
@@ -2081,6 +2092,7 @@ EHCI_PollAsyncReclaim(IN PEHCI_EXTENSION EhciExtension)
 
     if (EhciExtension->AsyncReclaimState == EHCI_RECLAIM_IDLE)
         return;
+    }
 
     Command.AsULONG = READ_REGISTER_ULONG(&Regs->HcCommand.AsULONG);
     Status.AsULONG = READ_REGISTER_ULONG(&Regs->HcStatus.AsULONG);
@@ -2402,6 +2414,13 @@ EHCI_ControlTransfer(IN PEHCI_EXTENSION EhciExtension,
     if (EhciEndpoint->RemainTDs < EHCI_MAX_CONTROL_TD_COUNT)
         return MP_STATUS_FAILURE;
 
+#if DBG
+    EHCI_DumpScatterGatherList("EHCI_ControlTransfer",
+                               TransferParameters,
+                               SgList);
+    EHCI_DumpSetupPacket(&TransferParameters->SetupPacket);
+#endif
+
     EhciExtension->PendingTransfers++;
     EhciEndpoint->PendingTDs++;
 
@@ -2618,6 +2637,11 @@ EHCI_BulkTransfer(IN PEHCI_EXTENSION EhciExtension,
 
     if (TransferParameters->TransferBufferLength)
     {
+#if DBG
+        EHCI_DumpScatterGatherList("EHCI_BulkTransfer",
+                                   TransferParameters,
+                                   SgList);
+#endif
         while (TransferedLen < TransferParameters->TransferBufferLength)
         {
             TD = EHCI_AllocTd(EhciExtension, EhciEndpoint);
@@ -2797,6 +2821,14 @@ EHCI_InterruptTransfer(IN PEHCI_EXTENSION EhciExtension,
 
     while (TransferedLen < TransferParameters->TransferBufferLength)
     {
+#if DBG
+        if (TransferedLen == 0)
+        {
+            EHCI_DumpScatterGatherList("EHCI_InterruptTransfer",
+                                       TransferParameters,
+                                       SgList);
+        }
+#endif
         TD = EHCI_AllocTd(EhciExtension, EhciEndpoint);
 
         if (!TD)
@@ -3542,6 +3574,7 @@ EHCI_ProcessDoneAsyncTd(IN PEHCI_EXTENSION EhciExtension,
 
         LengthTransfered = TD->LengthThisTD - TD->HwTD.Token.TransferBytes;
 
+#if DBG
         if (TD->HwTD.Token.PIDCode != EHCI_TD_TOKEN_PID_SETUP)
         {
             ULONG Remaining = 0;
@@ -3937,6 +3970,13 @@ EHCI_CheckController(IN PVOID ehciExtension)
 
     if (EhciExtension->IsStarted)
         EHCI_HardwarePresent(EhciExtension, TRUE);
+#if DBG
+    else
+    {
+        /* Emit a trace when we are asked to check while not started */
+        DPRINT_EHCI("EHCI_CheckController: called while !IsStarted (ext=%p)\n", EhciExtension);
+    }
+#endif
 }
 
 ULONG
@@ -3993,6 +4033,13 @@ EHCI_PollController(IN PVOID ehciExtension)
     EHCI_PORT_STATUS_CONTROL PortSC;
 
     OperationalRegs = EhciExtension->OperationalRegs;
+#if DBG
+    {
+        ULONG seg = READ_REGISTER_ULONG(&OperationalRegs->SegmentSelector);
+        if (seg)
+            DPRINT_EHCI("EHCI_PollController: CTRLDSSegment nonzero=0x%08lx\n", seg);
+    }
+#endif
 
     if (!(EhciExtension->Flags & EHCI_FLAGS_CONTROLLER_SUSPEND))
     {

@@ -1996,6 +1996,7 @@ RtlpGetFullPathName(
 
 /*
  * @implemented
+ * Note: Win7+ changed this function's return type from ULONG to NTSTATUS.
  */
 NTSTATUS
 NTAPI
@@ -2017,6 +2018,7 @@ RtlGetFullPathName_UEx(
     if (BytesRequired) *BytesRequired = Length;
     return Status;
 }
+#endif /* NTDDI_VERSION >= NTDDI_WIN7 */
 
 /******************************************************************
  *    RtlGetFullPathName_U  (NTDLL.@)

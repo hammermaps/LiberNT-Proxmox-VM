@@ -1303,6 +1303,15 @@ MiniReset(
        return NDIS_STATUS_PENDING;
    }
 
+   /* dev-nt6-1: NDIS 6 adapters use ResetHandlerEx via the bridge helper.
+    * Returns NOT_SUPPORTED if the driver didn't register one — legacy
+    * protocols tolerate this. Pause/Restart-based reset is Phase 6. */
+   if (Adapter->IsNdis6)
+   {
+       extern NDIS_STATUS Ndis6CallResetHandlerEx(PLOGICAL_ADAPTER, BOOLEAN*);
+       return Ndis6CallResetHandlerEx(Adapter, &AddressingReset);
+   }
+
    NdisMIndicateStatus(Adapter, NDIS_STATUS_RESET_START, NULL, 0);
    NdisMIndicateStatusComplete(Adapter);
 

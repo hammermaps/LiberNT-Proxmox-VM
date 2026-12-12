@@ -5779,6 +5779,48 @@ PdoStartDevice(
                                    &MsixAllowed,
                                    NULL);
 
+    TranslatedResList = IrpSp->Parameters.StartDevice.AllocatedResourcesTranslated;
+    TranslatedFullDesc = TranslatedResList ? &TranslatedResList->List[0] : NULL;
+
+    PciPdoGetBusData(DeviceExtension,
+                     &DeviceExtension->PciDevice->PciConfig,
+                     PCI_COMMON_HDR_LENGTH);
+    if (DeviceExtension->PciDevice->PciConfig.VendorID == PCI_INVALID_VENDORID ||
+        DeviceExtension->PciDevice->PciConfig.VendorID == 0)
+    {
+        DPRINT1("PCI PDO: Invalid VID on first read for %u:%02x:%02x.%u; retrying config read\n",
+                Segment,
+                (UCHAR)DeviceExtension->PciDevice->BusNumber,
+                DeviceExtension->PciDevice->SlotNumber.u.bits.DeviceNumber,
+                DeviceExtension->PciDevice->SlotNumber.u.bits.FunctionNumber);
+        PciPdoGetBusData(DeviceExtension,
+                         &DeviceExtension->PciDevice->PciConfig,
+                         PCI_COMMON_HDR_LENGTH);
+        if (DeviceExtension->PciDevice->PciConfig.VendorID == PCI_INVALID_VENDORID ||
+            DeviceExtension->PciDevice->PciConfig.VendorID == 0)
+        {
+            DPRINT1("PCI PDO: Config read still invalid for %u:%02x:%02x.%u; failing START_DEVICE\n",
+                    Segment,
+                    (UCHAR)DeviceExtension->PciDevice->BusNumber,
+                    DeviceExtension->PciDevice->SlotNumber.u.bits.DeviceNumber,
+                    DeviceExtension->PciDevice->SlotNumber.u.bits.FunctionNumber);
+            return STATUS_UNSUCCESSFUL;
+        }
+    }
+    PciPdoCacheMsiInfo(DeviceExtension);
+    PciPdoPublishDeviceProperties(DeviceExtension);
+    if (DeviceExtension->PciDevice->MsixCapability)
+    {
+        MsixMessageLimit = DeviceExtension->PciDevice->MsixTableSize;
+        if (MsixMessageLimit == 0)
+            MsixMessageLimit = 1;
+    }
+
+    PciPdoDetermineInterruptPolicy(DeviceExtension,
+                                   &MsiAllowed,
+                                   &MsixAllowed,
+                                   NULL);
+
     RawFullDesc = &RawResList->List[0];
     for (i = 0; i < RawResList->Count; i++, RawFullDesc = CmiGetNextResourceDescriptor(RawFullDesc))
     {

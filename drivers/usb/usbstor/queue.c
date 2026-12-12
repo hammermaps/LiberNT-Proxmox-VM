@@ -80,6 +80,10 @@ USBSTOR_QueueAddIrp(
         IoCompleteRequest(Irp, IO_NO_INCREMENT);
         return TRUE;
     }
+    else
+    {
+        FDODeviceExtension->ActiveSrb = Request;
+    }
 
     KeAcquireSpinLockAtDpcLevel(&FDODeviceExtension->IrpListLock);
     Queued = FDODeviceExtension->IrpPendingCount != 0 ||

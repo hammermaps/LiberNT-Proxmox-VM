@@ -961,6 +961,9 @@ static void InternetReadFile_test(int flags, const test_data_t *test)
     CHAR buffer[4000];
     WCHAR wbuffer[4000];
     DWORD length, length2, index, exlen = 0, post_len = 0;
+#ifdef __REACTOS__
+    DWORD send_error = ERROR_SUCCESS;
+#endif
     const char *types[2] = { "*", NULL };
     HINTERNET hi, hic = 0, hor = 0;
     DWORD contents_length, accepts_ranges;
@@ -1058,6 +1061,9 @@ static void InternetReadFile_test(int flags, const test_data_t *test)
     }
     SetLastError(0xdeadbeef);
     res = HttpSendRequestA(hor, test->headers, -1, post_data, post_len);
+#ifdef __REACTOS__
+    send_error = GetLastError();
+#endif
     if (flags & INTERNET_FLAG_ASYNC)
         ok(!res && (GetLastError() == ERROR_IO_PENDING),
             "Asynchronous HttpSendRequest NOT returning 0 with error ERROR_IO_PENDING\n");
@@ -1070,6 +1076,11 @@ static void InternetReadFile_test(int flags, const test_data_t *test)
         ok(req_error == ERROR_SUCCESS, "req_error = %lu\n", req_error);
     }
     HeapFree(GetProcessHeap(), 0, post_data);
+#ifdef __REACTOS__
+    if (((flags & INTERNET_FLAG_ASYNC) && req_error == ERROR_INTERNET_NAME_NOT_RESOLVED) ||
+        (!(flags & INTERNET_FLAG_ASYNC) && !res && send_error == ERROR_INTERNET_NAME_NOT_RESOLVED))
+        goto abort;
+#endif
 
     CLEAR_NOTIFIED(INTERNET_STATUS_COOKIE_SENT);
     CLEAR_NOTIFIED(INTERNET_STATUS_COOKIE_RECEIVED);

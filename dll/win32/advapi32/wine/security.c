@@ -171,6 +171,7 @@ const char * debugstr_sid(PSID sid)
             subauth[0], subauth[1], subauth[2], subauth[3], subauth[4], subauth[5],
             subauth[6], subauth[7]);
     }
+#undef SUBAUTH
     return "(too-big)";
 }
 

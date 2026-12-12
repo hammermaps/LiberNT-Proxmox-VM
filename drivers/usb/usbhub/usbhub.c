@@ -6891,6 +6891,8 @@ ErrorExit:
 
     USBH_FreeCachedStrings(PortExtension);
 
+    USBH_FreeCachedStrings(PortExtension);
+
 Exit:
 
     ASSERT(Port > 0);

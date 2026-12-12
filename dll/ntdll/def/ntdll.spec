@@ -932,6 +932,7 @@
 @ stdcall -stub -version=0x600+ RtlExtendMemoryZone(long long)
 @ stdcall -arch=win32 -ret64 RtlExtendedIntegerMultiply(double long)
 @ stdcall -arch=win32 -ret64 RtlExtendedLargeIntegerDivide(double long ptr)
+@ stdcall -arch=arm64 -ret64 RtlExtendedLargeIntegerDivide(double long ptr)
 @ stdcall -arch=win32 -ret64 RtlExtendedMagicDivide(double double long)
 @ stdcall RtlFillMemory(ptr long long)
 @ stdcall -arch=!x86_64 RtlFillMemoryUlong(ptr long long)

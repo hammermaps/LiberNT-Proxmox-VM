@@ -628,7 +628,7 @@ SYSCALL_STUBS ENDS
 ENDM
 
 MACRO(STUB_K, Name, ArgCount)
-    START_PROC Zw&Name, %ArgCount * 4
+    START_PROC Zw\Name, %ArgCount * 4
     STUBCODE_K Name, SyscallId, %ArgCount
     .ENDP
     SyscallId = SyscallId + 1

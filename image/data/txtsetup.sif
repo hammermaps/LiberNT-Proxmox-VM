@@ -95,6 +95,7 @@ isapnp = isapnp.sys
 
 [BootBusExtenders.Load.amd64]
 isapnp = isapnp.sys
+rp1 = rp1.sys
 
 [InputDevicesSupport.Load]
 usbehci = usbehci.sys

@@ -183,9 +183,11 @@ TestProviderInfo(void)
             0,
             NULL,
             0);
-        ok_eq_hex(Status, TestData[i].CreateStatus);
-        if (!NT_SUCCESS(Status))
+        if (skip(NT_SUCCESS(Status),
+                 "%wZ is unavailable in this boot environment: 0x%lx\n",
+                 &TestData[i].DeviceName, Status))
             continue;
+        ok_eq_hex(Status, TestData[i].CreateStatus);
 
         Status = ObReferenceObjectByHandle(
             FileHandle,

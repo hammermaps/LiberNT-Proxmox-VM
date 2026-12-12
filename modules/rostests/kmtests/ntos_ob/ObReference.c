@@ -234,6 +234,39 @@ START_TEST(ObReference)
         Status = ZwClose(ObjectTypeHandle);
         ok_eq_hex(Status, STATUS_SUCCESS);
     }
+    else if (GetNTVersion() >= _WIN32_WINNT_VISTA)
+    {
+        /* On Vista+, \ObjectTypes\Directory cannot be opened through
+         * ObOpenObjectByName. Resolve ObGetObjectType dynamically and recover
+         * the type from a root-directory object reference instead. */
+        POBJECT_TYPE (NTAPI *pObGetObjectType)(PVOID Object) =
+            KmtGetSystemRoutineAddress(L"ObGetObjectType");
+        if (!skip(pObGetObjectType != NULL, "ObGetObjectType not exported\n"))
+        {
+            HANDLE RootDirHandle = NULL;
+            PVOID RootDir = NULL;
+            UNICODE_STRING RootName;
+            OBJECT_ATTRIBUTES RootAttr;
+            RtlInitUnicodeString(&RootName, L"\\");
+            InitializeObjectAttributes(&RootAttr, &RootName, OBJ_KERNEL_HANDLE,
+                                       NULL, NULL);
+            Status = ZwOpenDirectoryObject(&RootDirHandle, DIRECTORY_QUERY,
+                                           &RootAttr);
+            if (NT_SUCCESS(Status))
+            {
+                Status = ObReferenceObjectByHandle(RootDirHandle, 0, NULL,
+                                                   KernelMode, &RootDir, NULL);
+                if (NT_SUCCESS(Status))
+                {
+                    ObDirectoryObjectType = pObGetObjectType(RootDir);
+                    ObDereferenceObject(RootDir);
+                }
+                ZwClose(RootDirHandle);
+            }
+            ok(ObDirectoryObjectType != NULL,
+               "ObDirectoryObjectType (via ObGetObjectType) = NULL\n");
+        }
+    }
 
     for (i = 0; i < sizeof Tests / sizeof Tests[0]; ++i)
     {

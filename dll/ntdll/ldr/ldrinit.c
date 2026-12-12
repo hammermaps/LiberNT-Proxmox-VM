@@ -3216,6 +3216,18 @@ LdrpInitializeProcess(IN PCONTEXT Context,
     }
 #endif
 
+#if defined(_M_ARM64)
+    if (ChpeIsChpeProcess())
+    {
+        Status = ChpeInitializeProcess();
+        if (!NT_SUCCESS(Status))
+        {
+            DPRINT1("LDR: CHPE process init failed, Status = 0x%08lx\n", Status);
+            return Status;
+        }
+    }
+#endif
+
     /* Let the world know */
     if (ShowSnaps)
     {

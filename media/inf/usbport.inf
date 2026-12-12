@@ -152,6 +152,33 @@ ErrorControl  = 1
 ServiceBinary = %12%\usbxhci.sys
 LoadOrderGroup = Base
 
+;------------------------------ XHCI DRIVER -----------------------------
+
+[XHCI_Inst.NT]
+CopyFiles = XHCI_CopyFiles.NT
+
+[XHCI_Inst.NT.HW]
+AddReg = XHCI_HwAddReg.NT
+
+[XHCI_CopyFiles.NT]
+usbport.sys
+usbxhci.sys
+
+[XHCI_HwAddReg.NT]
+HKR, Interrupt Management,,0x00000010
+HKR, Interrupt Management\MessageSignaledInterruptProperties,,0x00000010
+HKR, Interrupt Management\MessageSignaledInterruptProperties,MSISupported,0x00010001,1
+
+[XHCI_Inst.NT.Services]
+AddService = usbxhci, 0x00000002, usbxhci_Service_Inst
+
+[usbxhci_Service_Inst]
+ServiceType   = 1
+StartType     = 0
+ErrorControl  = 1
+ServiceBinary = %12%\usbxhci.sys
+LoadOrderGroup = Base
+
 ;---------------------------- ROOT HUB DRIVER ---------------------------
 
 [RootHub_Inst.NT]

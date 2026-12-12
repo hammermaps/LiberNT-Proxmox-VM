@@ -131,7 +131,7 @@ else()
         endif()
     else()
         list(APPEND UCRT_STRING_SOURCES
-            string/arm/strlen.c
+            string/arm64/wcslen.c
         )
         if(${ARCH} STREQUAL "arm64")
             list(APPEND UCRT_STRING_SOURCES

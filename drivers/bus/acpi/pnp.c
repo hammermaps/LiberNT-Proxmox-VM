@@ -1,3 +1,7 @@
+/* INITGUID must come before any GUID-defining header so storage for the
+ * GUIDs (in particular GUID_ACPI_PCI_INTERFACE from acpipci.h, included via
+ * precomp.h) gets emitted in this translation unit. */
+#define INITGUID
 #include "precomp.h"
 
 #include <libernt/drivers/reshubio.h>
@@ -332,7 +336,8 @@ Bus_FDO_PnP (
             ASSERT(DeviceData->Common.DevicePnPState == Started);
         }
         Irp->IoStatus.Status = STATUS_SUCCESS;
-        break;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
 
     case IRP_MN_STOP_DEVICE:
         //

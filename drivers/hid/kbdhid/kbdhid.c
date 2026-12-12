@@ -229,6 +229,13 @@ KbdHid_ReadCompletion(
     if (!HidReadBeginCompletion(&DeviceExtension->Read, Irp->IoStatus.Status))
         return HidReadEndCompletion(&DeviceExtension->Read, FALSE);
 
+    if (!NT_SUCCESS(Irp->IoStatus.Status))
+    {
+        DeviceExtension->ReadReportActive = FALSE;
+        KeSetEvent(&DeviceExtension->ReadCompletionEvent, 0, 0);
+        return STATUS_MORE_PROCESSING_REQUIRED;
+    }
+
     //
     // print out raw report
     //

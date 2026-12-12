@@ -20,6 +20,7 @@
 // Once things become stabilized enough, replace all the EVTLTRACE1 by EVTLTRACE
 #define EVTLTRACE1(fmt, ...) DPRINT1("EvtLib: " fmt, ##__VA_ARGS__)
 
+#define EVENTLOG_FILE_GRANULARITY (64 * 1024)
 
 /* GLOBALS *******************************************************************/
 

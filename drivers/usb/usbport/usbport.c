@@ -2896,6 +2896,12 @@ USBPORT_TimerDpc(IN PRKDPC Dpc,
     FdoDevice = DeferredContext;
     FdoExtension = FdoDevice->DeviceExtension;
 
+    if (FdoExtension->Flags & USBPORT_FLAG_RH_STOPPED)
+    {
+        USBPORT_TIMER_TRACE("USBPORT_TimerDpc: root hub stopped, skipping DPC\n");
+        return;
+    }
+
     KeAcquireSpinLock(&FdoExtension->TimerFlagsSpinLock, &TimerOldIrql);
 
     TimerFlags = FdoExtension->TimerFlags;
@@ -4347,29 +4353,43 @@ USBPORT_MapTransfer(IN PDEVICE_OBJECT FdoDevice,
 
         SgCurrentLength = TransferLength;
 
-        do
+        if (Transfer->Flags & TRANSFER_FLAG_BOUNCE)
         {
-            ElementLength = PAGE_SIZE - (PhAddress.LowPart & (PAGE_SIZE - 1));
-
-            if (ElementLength > SgCurrentLength)
-                ElementLength = SgCurrentLength;
-
-            DPRINT_CORE("USBPORT_MapTransfer: PhAddress.LowPart - %p, HighPart - %x, ElementLength - %x\n",
-                   PhAddress.LowPart,
-                   PhAddress.HighPart,
-                   ElementLength);
-
             sgList->SgElement[ix].SgPhysicalAddress = PhAddress;
-            sgList->SgElement[ix].SgTransferLength = ElementLength;
-            sgList->SgElement[ix].SgOffset = CurrentLength +
-                                             (TransferLength - SgCurrentLength);
+            sgList->SgElement[ix].SgTransferLength = SgCurrentLength;
+            sgList->SgElement[ix].SgOffset = CurrentLength;
 
             PhAddress.QuadPart += ElementLength;
             SgCurrentLength -= ElementLength;
 
             ++ix;
         }
-        while (SgCurrentLength);
+        else
+        {
+            do
+            {
+                ElementLength = PAGE_SIZE - (PhAddress.LowPart & (PAGE_SIZE - 1));
+
+                if (ElementLength > SgCurrentLength)
+                    ElementLength = SgCurrentLength;
+
+                DPRINT_CORE("USBPORT_MapTransfer: PhAddress.LowPart - %p, HighPart - %x, ElementLength - %x\n",
+                       PhAddress.LowPart,
+                       PhAddress.HighPart,
+                       ElementLength);
+
+                sgList->SgElement[ix].SgPhysicalAddress = PhAddress;
+                sgList->SgElement[ix].SgTransferLength = ElementLength;
+                sgList->SgElement[ix].SgOffset = CurrentLength +
+                                                 (TransferLength - SgCurrentLength);
+
+                PhAddress.QuadPart += ElementLength;
+                SgCurrentLength -= ElementLength;
+
+                ++ix;
+            }
+            while (SgCurrentLength);
+        }
 
         CurrentLength += TransferLength;
         CurrentVa += TransferLength;
@@ -4548,6 +4568,14 @@ USBPORT_SubmitMapTransfer(IN PDEVICE_OBJECT FdoDevice)
                                                        NumMapRegisters,
                                                        USBPORT_MapTransfer,
                                                        Transfer);
+
+        if (Transfer->Endpoint &&
+            (Transfer->Endpoint->EndpointProperties.TransferType == USBPORT_TRANSFER_TYPE_BULK ||
+             TransferBufferLength >= 64))
+        {
+            DPRINT("USBPORT_FlushMapTransfers: AllocateAdapterChannel Status=0x%lx\n",
+                   Status);
+        }
 
         if (!NT_SUCCESS(Status))
         {

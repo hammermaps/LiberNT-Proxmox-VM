@@ -1830,6 +1830,10 @@ InstallBootManagerAndBootEntriesWorker(
             return ERROR_INSTALL_BOOTCODE; // Status; STATUS_BAD_MASTER_BOOT_RECORD;
         }
     }
+    else
+    {
+        return STATUS_NOT_SUPPORTED;
+    }
 
     return Status;
 }

@@ -50,8 +50,8 @@
 #define CREATE_URL13 "http://localhost/?test=123"
 
 static void copy_compsA(
-    URL_COMPONENTSA *src, 
-    URL_COMPONENTSA *dst, 
+    URL_COMPONENTSA *src,
+    URL_COMPONENTSA *dst,
     DWORD scheLen,
     DWORD hostLen,
     DWORD userLen,
@@ -70,7 +70,7 @@ static void copy_compsA(
 }
 
 static void zero_compsA(
-    URL_COMPONENTSA *dst, 
+    URL_COMPONENTSA *dst,
     DWORD scheLen,
     DWORD hostLen,
     DWORD userLen,
@@ -532,7 +532,7 @@ static void InternetCrackUrl_test(void)
   urlSrc.lpszUrlPath = path;
   urlSrc.lpszExtraInfo = extra;
 
-  /* Tests for lpsz* members pointing to real strings while 
+  /* Tests for lpsz* members pointing to real strings while
    * some corresponding length members are set to zero.
    * As of IE7 (wininet 7.0*?) all members are checked. So we
    * run the first test and expect the outcome to be the same
@@ -758,7 +758,7 @@ static void InternetCrackUrlW_test(void)
     ok( comp.dwPasswordLength == 0, "password length wrong\n");
     ok( comp.dwUrlPathLength == 15, "url length wrong\n");
     ok( comp.dwExtraInfoLength == 29, "extra length wrong\n");
- 
+
     urlpart[0]=0;
     host[0]=0;
     memset(&comp, 0, sizeof comp);

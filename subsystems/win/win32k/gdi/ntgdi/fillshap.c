@@ -1336,6 +1336,10 @@ NtGdiExtFloodFill(
     if (Ret && (psurf->flags & HOOK_SYNCHRONIZE) && GDIDEVFUNCS(&psurf->SurfObj).SynchronizeSurface)
         GDIDEVFUNCS(&psurf->SurfObj).SynchronizeSurface(&psurf->SurfObj, &DestRect, DSS_FLUSH_EVENT);
 
+    /* Let shadow-buffer drivers flush the bits written directly above */
+    if (Ret && (psurf->flags & HOOK_SYNCHRONIZE) && GDIDEVFUNCS(&psurf->SurfObj).SynchronizeSurface)
+        GDIDEVFUNCS(&psurf->SurfObj).SynchronizeSurface(&psurf->SurfObj, &DestRect, DSS_FLUSH_EVENT);
+
     DC_vFinishBlit(dc, NULL);
 
     EXLATEOBJ_vCleanup(&exlo);

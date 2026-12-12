@@ -3,12 +3,12 @@ Signature = "$ReactOS$"
 
 ; Unattended 2nd stage setup for pre-installed disk image
 ; First boot runs InstallReactOS() automatically
-UnattendSetupEnabled = no
+UnattendSetupEnabled = yes
 
-; Install to \Device\Harddisk0\Partition1\Windows
+; Install to \Device\Harddisk0\Partition1\ReactOS
 DestinationDiskNumber = 0
 DestinationPartitionNumber = 1
-InstallationDirectory=Windows
+InstallationDirectory=ReactOS
 
 FullName="ReactOS User"
 ComputerName="REACTOS"

@@ -8,7 +8,7 @@ add_definitions(
     -Dwcsnicmp=_wcsnicmp
     -Dwcsicmp=_wcsicmp
     -Dstrnicmp=_strnicmp
-    -D_KERNEL32_
+    -Dswprintf=_swprintf
     -D_KERNELBASE_)
 
 include_directories(BEFORE ${REACTOS_SOURCE_DIR}/sdk/include/wine)
@@ -33,11 +33,6 @@ endif()
 #add_library(kernelbase_path ${SOURCE_PATH})
 #target_link_libraries(kernelbase_path ${PSEH_LIB})
 #add_dependencies(kernelbase_path psdk)
-
-if(NOT MSVC)
-    #target_compile_options(kernelbase_path PRIVATE -Wno-unused-variable)
-    #target_compile_options(kernelbase_path PRIVATE -Wno-unused-function)
-endif()
 
 list(APPEND SOURCE_STATIC
     console.c
@@ -64,16 +59,10 @@ elseif(MSVC AND ARCH STREQUAL "arm64")
 endif()
 
 add_library(kernelbase_static ${SOURCE_STATIC})
-target_compile_definitions(kernelbase_static PRIVATE WINSHLWAPI= WINPATHCCHAPI= PATHCCH_NO_DEPRECATE=)
 target_link_libraries(kernelbase_static psapi_static ${PSEH_LIB})
 add_dependencies(kernelbase_static psdk)
 
-if(MSVC)
-    target_compile_options(kernelbase_static PRIVATE
-        /wd4267 # warning C4267: '=': conversion from 'size_t' to 'unsigned int', possible loss of data
-        /wd4146 # warning C4146: unary minus operator applied to unsigned type, result still unsigned
-    )
-else()
+if(NOT MSVC)
     target_compile_options(kernelbase_static PRIVATE -Wno-unused-variable)
     target_compile_options(kernelbase_static PRIVATE -Wno-unused-function)
 endif()

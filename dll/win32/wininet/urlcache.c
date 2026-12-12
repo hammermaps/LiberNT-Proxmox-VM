@@ -3974,7 +3974,7 @@ BOOL WINAPI DeleteUrlCacheGroup(GROUPID GroupId, DWORD dwFlags, LPVOID lpReserve
  */
 BOOL WINAPI DeleteWpadCacheForNetworks(WPAD_CACHE_DELETE unk1)
 {
-    FIXME("(%d) stub\n", unk1);
+    FIXME("(%ld) stub\n", unk1);
     return FALSE;
 }
 

@@ -238,7 +238,11 @@ static void MCIQTZ_mciNotify(DWORD_PTR hWndCallBack, WINE_MCIQTZ* wma, UINT wSta
     MCIDEVICEID wDevID = wma->notify_devid;
     HANDLE old = InterlockedExchangePointer(&wma->callback, NULL);
     if (old) mciDriverNotify(old, wDevID, MCI_NOTIFY_SUPERSEDED);
+#ifdef __REACTOS__
+    mciDriverNotify((HWND)hWndCallBack, wDevID, wStatus);
+#else
     mciDriverNotify(HWND_32(LOWORD(hWndCallBack)), wDevID, wStatus);
+#endif
 }
 
 /***************************************************************************
@@ -331,10 +335,14 @@ static DWORD MCIQTZ_mciOpen(UINT wDevID, DWORD dwFlags,
         goto err;
     wma->opened = TRUE;
 
-    if (dwFlags & MCI_NOTIFY)
-        mciDriverNotify(HWND_32(LOWORD(lpOpenParms->dwCallback)), wDevID, MCI_NOTIFY_SUCCESSFUL);
+	if (dwFlags & MCI_NOTIFY)
+#ifdef __REACTOS__
+	    mciDriverNotify((HWND)lpOpenParms->dwCallback, wDevID, MCI_NOTIFY_SUCCESSFUL);
+#else
+	    mciDriverNotify(HWND_32(LOWORD(lpOpenParms->dwCallback)), wDevID, MCI_NOTIFY_SUCCESSFUL);
+#endif
 
-    return 0;
+	return 0;
 
 err:
     if (wma->audio)
@@ -492,13 +500,29 @@ static DWORD MCIQTZ_mciPlay(UINT wDevID, DWORD dwFlags, LPMCI_PLAY_PARMS lpParms
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
 
-    ResetEvent(wma->stop_event);
-    if (dwFlags & MCI_NOTIFY) {
-        HANDLE old;
-        old = InterlockedExchangePointer(&wma->callback, HWND_32(LOWORD(lpParms->dwCallback)));
-        if (old)
-            mciDriverNotify(old, wma->notify_devid, MCI_NOTIFY_ABORTED);
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        if (wma->parent)
+            ShowWindow(wma->parent, SW_SHOW);
+        wma->fallback_mode = MCI_MODE_PLAY;
+        if (dwFlags & MCI_NOTIFY)
+            MCIQTZ_mciNotify(lpParms->dwCallback, wma, MCI_NOTIFY_SUCCESSFUL);
+        return 0;
     }
+#endif
+
+    ResetEvent(wma->stop_event);
+	if (dwFlags & MCI_NOTIFY) {
+	    HANDLE old;
+#ifdef __REACTOS__
+	    old = InterlockedExchangePointer(&wma->callback, (HWND)lpParms->dwCallback);
+#else
+	    old = InterlockedExchangePointer(&wma->callback, HWND_32(LOWORD(lpParms->dwCallback)));
+#endif
+	    if (old)
+	        mciDriverNotify(old, wma->notify_devid, MCI_NOTIFY_ABORTED);
+	}
 
     wma->mci_flags = dwFlags;
     IMediaSeeking_GetTimeFormat(wma->seek, &format);
@@ -561,6 +585,18 @@ static DWORD MCIQTZ_mciSeek(UINT wDevID, DWORD dwFlags, LPMCI_SEEK_PARMS lpParms
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
 
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        MCIQTZ_mciStop(wDevID, MCI_WAIT, NULL);
+        if (!(dwFlags & (MCI_SEEK_TO_START | MCI_SEEK_TO_END | MCI_TO)))
+            return MCIERR_MISSING_PARAMETER;
+        if (dwFlags & MCI_NOTIFY)
+            MCIQTZ_mciNotify(lpParms->dwCallback, wma, MCI_NOTIFY_SUCCESSFUL);
+        return 0;
+    }
+#endif
+
     MCIQTZ_mciStop(wDevID, MCI_WAIT, NULL);
 
     if (dwFlags & MCI_SEEK_TO_START) {
@@ -604,6 +640,16 @@ static DWORD MCIQTZ_mciStop(UINT wDevID, DWORD dwFlags, LPMCI_GENERIC_PARMS lpPa
     if (!wma->opened)
         return 0;
 
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        wma->fallback_mode = MCI_MODE_STOP;
+        if (dwFlags & MCI_NOTIFY && lpParms)
+            MCIQTZ_mciNotify(lpParms->dwCallback, wma, MCI_NOTIFY_SUCCESSFUL);
+        return 0;
+    }
+#endif
+
     if (wma->thread) {
         SetEvent(wma->stop_event);
         WaitForSingleObject(wma->thread, INFINITE);
@@ -628,6 +674,14 @@ static DWORD MCIQTZ_mciPause(UINT wDevID, DWORD dwFlags, LPMCI_GENERIC_PARMS lpP
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
 
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        wma->fallback_mode = MCI_MODE_PAUSE;
+        return 0;
+    }
+#endif
+
     hr = IMediaControl_Pause(wma->pmctrl);
     if (FAILED(hr)) {
         TRACE("Cannot pause filtergraph (hr = %lx)\n", hr);
@@ -650,6 +704,16 @@ static DWORD MCIQTZ_mciResume(UINT wDevID, DWORD dwFlags, LPMCI_GENERIC_PARMS lp
     wma = MCIQTZ_mciGetOpenDev(wDevID);
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
+
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        wma->fallback_mode = MCI_MODE_PLAY;
+        if (wma->parent)
+            ShowWindow(wma->parent, SW_SHOW);
+        return 0;
+    }
+#endif
 
     hr = IMediaControl_Run(wma->pmctrl);
     if (FAILED(hr)) {
@@ -837,6 +901,33 @@ static DWORD MCIQTZ_mciStatus(UINT wDevID, DWORD dwFlags, LPMCI_DGV_STATUS_PARMS
         return MCIERR_UNRECOGNIZED_COMMAND;
     }
 
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        switch (lpParms->dwItem)
+        {
+            case MCI_STATUS_LENGTH:
+            case MCI_STATUS_POSITION:
+                lpParms->dwReturn = 0;
+                break;
+            case MCI_STATUS_MODE:
+                lpParms->dwReturn = MAKEMCIRESOURCE(wma->fallback_mode, wma->fallback_mode);
+                ret = MCI_RESOURCE_RETURNED;
+                break;
+            case MCI_STATUS_TIME_FORMAT:
+                lpParms->dwReturn = MAKEMCIRESOURCE(wma->time_format,
+                                                    MCI_FORMAT_RETURN_BASE + wma->time_format);
+                ret = MCI_RESOURCE_RETURNED;
+                break;
+            default:
+                return MCIERR_UNRECOGNIZED_COMMAND;
+        }
+        if (dwFlags & MCI_NOTIFY)
+            MCIQTZ_mciNotify(lpParms->dwCallback, wma, MCI_NOTIFY_SUCCESSFUL);
+        return ret;
+    }
+#endif
+
     switch (lpParms->dwItem) {
         case MCI_STATUS_LENGTH: {
             LONGLONG duration = -1;
@@ -934,6 +1025,40 @@ static DWORD MCIQTZ_mciWhere(UINT wDevID, DWORD dwFlags, LPMCI_DGV_RECT_PARMS lp
     wma = MCIQTZ_mciGetOpenDev(wDevID);
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
+
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        SetRectEmpty(&rc);
+        if (dwFlags & MCI_DGV_WHERE_SOURCE)
+            rc = wma->fallback_source;
+        else if (dwFlags & MCI_DGV_WHERE_DESTINATION)
+            rc = wma->fallback_destination;
+        else if (dwFlags & MCI_DGV_WHERE_WINDOW)
+        {
+            if (dwFlags & MCI_DGV_WHERE_MAX)
+            {
+                GetWindowRect(GetDesktopWindow(), &rc);
+                rc.right -= rc.left;
+                rc.bottom -= rc.top;
+            }
+            else if (wma->parent)
+            {
+                GetWindowRect(wma->parent, &rc);
+                rc.right -= rc.left;
+                rc.bottom -= rc.top;
+            }
+        }
+        else
+        {
+            lpParms->rc = rc;
+            return MCIERR_UNRECOGNIZED_COMMAND;
+        }
+
+        lpParms->rc = rc;
+        return 0;
+    }
+#endif
 
     hr = IVideoWindow_get_Owner(wma->vidwin, (OAHWND*)&hWnd);
     if (FAILED(hr)) {
@@ -1061,6 +1186,33 @@ static DWORD MCIQTZ_mciPut(UINT wDevID, DWORD dwFlags, MCI_GENERIC_PARMS *lpParm
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
 
+#ifdef __REACTOS__
+    if (wma->fallback)
+    {
+        if (!(dwFlags & MCI_DGV_RECT))
+            return 1;
+        if (dwFlags & MCI_TEST)
+            return 0;
+
+        dwFlags &= ~MCI_DGV_RECT;
+        rectparms = (MCI_DGV_RECT_PARMS*)lpParms;
+
+        if (dwFlags & MCI_DGV_PUT_DESTINATION)
+        {
+            wma->fallback_destination = rectparms->rc;
+            dwFlags &= ~MCI_DGV_PUT_DESTINATION;
+        }
+        if (dwFlags & MCI_NOTIFY)
+        {
+            MCIQTZ_mciNotify(lpParms->dwCallback, wma, MCI_NOTIFY_SUCCESSFUL);
+            dwFlags &= ~MCI_NOTIFY;
+        }
+        if (dwFlags)
+            FIXME("No support for some ReactOS fallback flags: 0x%lx\n", dwFlags);
+        return 0;
+    }
+#endif
+
     if (!(dwFlags & MCI_DGV_RECT)) {
         FIXME("No support for non-RECT MCI_PUT\n");
         return 1;
@@ -1110,6 +1262,11 @@ static DWORD MCIQTZ_mciUpdate(UINT wDevID, DWORD dwFlags, LPMCI_DGV_UPDATE_PARMS
     wma = MCIQTZ_mciGetOpenDev(wDevID);
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
+
+#ifdef __REACTOS__
+    if (wma->fallback)
+        return 0;
+#endif
 
     if (dwFlags & MCI_DGV_UPDATE_HDC) {
         LONG state, size;
@@ -1174,6 +1331,11 @@ static DWORD MCIQTZ_mciSetAudio(UINT wDevID, DWORD dwFlags, LPMCI_DGV_SETAUDIO_P
     wma = MCIQTZ_mciGetOpenDev(wDevID);
     if (!wma)
         return MCIERR_INVALID_DEVICE_ID;
+
+#ifdef __REACTOS__
+    if (wma->fallback)
+        return 0;
+#endif
 
     if (!(dwFlags & MCI_DGV_SETAUDIO_ITEM)) {
         FIXME("Unknown flags (%08lx)\n", dwFlags);

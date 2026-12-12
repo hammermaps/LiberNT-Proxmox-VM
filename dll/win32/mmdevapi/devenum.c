@@ -542,8 +542,8 @@ static MMDevice *MMDevice_Create(const WCHAR *name, GUID *id, EDataFlow flow, DW
         if (!cur)
             return NULL;
 
-        cur->IMMDevice_iface.lpVtbl = &MMDeviceVtbl;
-        cur->IMMEndpoint_iface.lpVtbl = &MMEndpointVtbl;
+        cur->IMMDevice_iface.lpVtbl = (IMMDeviceVtbl *)&MMDeviceVtbl;
+        cur->IMMEndpoint_iface.lpVtbl = (IMMEndpointVtbl *)&MMEndpointVtbl;
 
         list_add_tail(&device_list, &cur->entry);
     }else if(cur->ref > 0)
@@ -995,7 +995,7 @@ static HRESULT WINAPI MMDevice_Activate(IMMDevice *iface, REFIID riid, DWORD cls
             {
                 /* ::Load cannot assume the interface stays alive after the function returns,
                  * so just create the interface on the stack, saves a lot of complicated code */
-                IPropertyBagImpl bag = { { &PB_Vtbl } };
+                IPropertyBagImpl bag = { { (IPropertyBagVtbl *)&PB_Vtbl } };
                 bag.devguid = This->devguid;
                 hr = IPersistPropertyBag_Load(ppb, &bag.IPropertyBag_iface, NULL);
                 IPersistPropertyBag_Release(ppb);
@@ -1160,7 +1160,7 @@ static HRESULT MMDevCol_Create(IMMDeviceCollection **ppv, EDataFlow flow, DWORD 
     *ppv = NULL;
     if (!This)
         return E_OUTOFMEMORY;
-    This->IMMDeviceCollection_iface.lpVtbl = &MMDevColVtbl;
+    This->IMMDeviceCollection_iface.lpVtbl = (IMMDeviceCollectionVtbl *)&MMDevColVtbl;
     This->ref = 1;
     This->devices = NULL;
     This->devices_count = 0;
@@ -1807,7 +1807,7 @@ static HRESULT MMDevPropStore_Create(MMDevice *parent, DWORD access, IPropertySt
     *ppv = &This->IPropertyStore_iface;
     if (!This)
         return E_OUTOFMEMORY;
-    This->IPropertyStore_iface.lpVtbl = &MMDevPropVtbl;
+    This->IPropertyStore_iface.lpVtbl = (IPropertyStoreVtbl *)&MMDevPropVtbl;
     This->ref = 1;
     This->parent = parent;
     This->access = access;

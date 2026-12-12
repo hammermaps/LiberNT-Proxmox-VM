@@ -1816,6 +1816,34 @@ InitStreamPin(
         }
     }
 
+    /* Select the correct isochronous OUT pipe for render */
+    {
+        ULONG PipeIndex;
+
+        PinContext->DataPipeHandle = NULL;
+        for (PipeIndex = 0;
+             PipeIndex < PinContext->InterfaceDescriptor->bNumEndpoints;
+             PipeIndex++)
+        {
+            if (PinContext->DeviceExtension->InterfaceInfo->Pipes[PipeIndex].PipeType == UsbdPipeTypeIsochronous)
+            {
+                PinContext->DataPipeHandle =
+                    PinContext->DeviceExtension->InterfaceInfo->Pipes[PipeIndex].PipeHandle;
+                PinContext->MaxPacketSize =
+                    PinContext->DeviceExtension->InterfaceInfo->Pipes[PipeIndex].MaximumPacketSize;
+                break;
+            }
+        }
+
+        if (!PinContext->DataPipeHandle)
+        {
+            PinContext->DataPipeHandle =
+                PinContext->DeviceExtension->InterfaceInfo->Pipes[0].PipeHandle;
+            PinContext->MaxPacketSize =
+                PinContext->DeviceExtension->InterfaceInfo->Pipes[0].MaximumPacketSize;
+        }
+    }
+
     /* init irps */
     for (Index = 0; Index < RENDER_IRP_COUNT; Index++)
     {

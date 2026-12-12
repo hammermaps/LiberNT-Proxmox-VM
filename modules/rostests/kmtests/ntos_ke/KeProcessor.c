@@ -11,7 +11,14 @@
 #define NDEBUG
 #include <debug.h>
 
-static VOID KeStallExecutionProcessorTest(VOID)
+#define STALL_SECONDS 10
+
+static
+VOID
+CheckStallDuration(
+    _In_z_ PCSTR Description,
+    _In_ ULONG MicroSeconds,
+    _In_ ULONG Iterations)
 {
     KeStallExecutionProcessor(1);
     KeStallExecutionProcessor(50);

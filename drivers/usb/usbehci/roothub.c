@@ -10,7 +10,7 @@
 #define NDEBUG
 #include <debug.h>
 
-#define NDEBUG_EHCI_ROOT_HUB
+/* Keep root hub traces enabled in DBG builds (controlled by g_EhciTraceMask bit1) */
 #include "dbg_ehci.h"
 
 static

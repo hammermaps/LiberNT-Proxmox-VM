@@ -35,6 +35,13 @@ KiUserExceptionDispatcherWorker(PEXCEPTION_RECORD ExceptionRecord,
     EXCEPTION_RECORD NestedExceptionRecord;
     NTSTATUS Status;
 
+#if defined(_M_ARM64)
+    if (ChpeIsChpeProcess())
+    {
+        ChpeDispatchException(ExceptionRecord, Context);
+    }
+#endif
+
     /* Dispatch the exception and check the result */
 #if defined(_M_ARM64) || defined(_M_RISCV64)
     if (LdrpWow64PrepareForException != NULL)

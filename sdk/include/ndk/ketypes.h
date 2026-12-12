@@ -971,6 +971,7 @@ typedef struct _SYNCH_COUNTERS
 //
 // PRCB DPC Data
 //
+// On arm64 the layout is fixed to the Win11 shape (sizeof == 0x30) for any NTDDI_VERSION
 typedef struct _KDPC_DATA
 {
     KDPC_LIST DpcList;
@@ -3277,6 +3278,10 @@ typedef struct _KPROCESS
     ULONG_PTR Unused0;
 #endif
 #if defined(_M_AMD64)
+    KGDTENTRY64 LdtSystemDescriptor;
+    PVOID LdtBaseAddress;
+#endif
+#if defined(_M_AMD64) && (NTDDI_VERSION >= NTDDI_VISTA)
     KGDTENTRY64 LdtSystemDescriptor;
     PVOID LdtBaseAddress;
 #endif

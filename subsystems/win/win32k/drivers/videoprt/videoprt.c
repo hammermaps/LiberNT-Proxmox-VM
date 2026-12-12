@@ -93,6 +93,48 @@ IntVideoPortHasEarlierVideoDevice(
     return FALSE;
 }
 
+static BOOLEAN
+IntIsUefiFbDriver(
+    _In_ PDRIVER_OBJECT DriverObject)
+{
+    static const UNICODE_STRING UefiFb = RTL_CONSTANT_STRING(L"\\Driver\\uefifb");
+    return RtlEqualUnicodeString(&UefiFb, &DriverObject->DriverName, TRUE);
+}
+
+static BOOLEAN
+IntVideoPortHasEarlierVideoDevice(
+    _In_ ULONG DeviceNumber)
+{
+    ULONG i;
+
+    for (i = 0; i < DeviceNumber; ++i)
+    {
+        WCHAR DeviceBuffer[20];
+        UNICODE_STRING DeviceName;
+        PFILE_OBJECT FileObject;
+        PDEVICE_OBJECT DeviceObject;
+        NTSTATUS Status;
+
+        swprintf(DeviceBuffer,
+                 RTL_NUMBER_OF(DeviceBuffer),
+                 L"\\Device\\Video%lu",
+                 i);
+        RtlInitUnicodeString(&DeviceName, DeviceBuffer);
+        Status = IoGetDeviceObjectPointer(&DeviceName,
+                                          FILE_READ_DATA,
+                                          &FileObject,
+                                          &DeviceObject);
+        if (NT_SUCCESS(Status))
+        {
+            UNREFERENCED_PARAMETER(DeviceObject);
+            ObDereferenceObject(FileObject);
+            return TRUE;
+        }
+    }
+
+    return FALSE;
+}
+
 ULONG
 NTAPI
 DriverEntry(
@@ -304,7 +346,7 @@ IntVideoPortCreateAdapterDeviceObject(
     }
     if (DeviceNumber == (ULONG)-1)
     {
-        WARN_(VIDEOPRT, "Can't find free device number\n");
+        ERR_(VIDEOPRT, "Can't find free device number\n");
         return STATUS_UNSUCCESSFUL;
     }
 
@@ -332,7 +374,7 @@ IntVideoPortCreateAdapterDeviceObject(
 
     if (!NT_SUCCESS(Status))
     {
-        WARN_(VIDEOPRT, "IoCreateDevice call failed with status 0x%08x\n", Status);
+        ERR_(VIDEOPRT, "IoCreateDevice call failed with status 0x%08x\n", Status);
         return Status;
     }
 
@@ -371,7 +413,7 @@ IntVideoPortCreateAdapterDeviceObject(
                                    &DeviceExtension->RegistryPath);
     if (!NT_SUCCESS(Status))
     {
-        WARN_(VIDEOPRT, "IntCreateRegistryPath() call failed with status 0x%08x\n", Status);
+        ERR_(VIDEOPRT, "IntCreateRegistryPath() call failed with status 0x%08x\n", Status);
         goto Failure;
     }
 

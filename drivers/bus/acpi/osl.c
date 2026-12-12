@@ -1092,6 +1092,8 @@ AcpiOsRemoveInterruptHandler (
 {
     DPRINT("AcpiOsRemoveInterruptHandler()\n");
 
+    UNREFERENCED_PARAMETER(InterruptNumber);
+
     if (!ServiceRoutine)
     {
         DPRINT1("Bad parameter\n");
