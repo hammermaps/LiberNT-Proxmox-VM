@@ -9,6 +9,7 @@
 #define WIN32_NO_STATUS
 #include <windows.h>
 #include <stdio.h>
+#include <dpfilter.h>
 #include <libernt/dwmcore.h>
 #include <libernt/dwmframe.h>
 #include <libernt/ntdcomp.h>
@@ -23,7 +24,9 @@
 #include "visualtree.h"
 
 DWORD_PTR NTAPI NtUserCallOneParam(DWORD_PTR Param, DWORD Routine);
-static void DwmLog(const char *s) { OutputDebugStringA(s); }
+ULONG __cdecl DbgPrintEx(ULONG ComponentId, ULONG Level, PCSTR Format, ...);
+static void DwmLog(const char *s) { DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "%s", s); }
+void DwmGpuLog(const char *Message) { DwmLog(Message); }
 
 static BOOL g_frameStats;
 static LONG g_originX, g_originY;
@@ -133,6 +136,13 @@ DwmApplyResizeBorders(PDWM_WIN Window, PRECTL BlurRects, ULONG BlurRectTotal)
     if (Left < 0 || Right < 0 || Bottom < 0 || (Left == 0 && Right == 0 && Bottom == 0) ||
         Window->cx <= Left + Right || Window->cy <= Bottom)
         return;
+    if (Window->ChromeFlags & DWM_CHROME_KEEP_RESIZE_BORDERS)
+    {
+        Window->ResizeBorderLeft = Left;
+        Window->ResizeBorderRight = Right;
+        Window->ResizeBorderBottom = Bottom;
+        return;
+    }
     if (Window->AnimFlags != 0)
     {
         LONG AnimLeft = (LONG)((LONGLONG)Left * Window->AnimCx / Window->cx);
@@ -750,7 +760,7 @@ DwmCreateSurfaces(HDC hdcScreen, LONG W, LONG H)
 
     g_W = W;
     g_H = H;
-    if (restoreGpu && !DwmGpuComposeInitialize(W, H))
+    if (restoreGpu && DwmGpuComposeInitialize(W, H) != DWM_GPU_INITIALIZE_READY)
     {
         DwmGpuComposeShutdown();
         DwmLog("DWM: Direct3D output recreation deferred\n");
@@ -761,6 +771,29 @@ DwmCreateSurfaces(HDC hdcScreen, LONG W, LONG H)
 static BOOL g_composeDetached;
 
 #define DWM_OCCLUDED_FRAME_MS 16
+
+/* Whether a client published a Direct3D frame since the last call; such a client waits for its buffer. */
+static BOOL
+DwmHasNewDxFrame(const DWM_WIN *Windows, ULONG Count)
+{
+    static ULONGLONG LastUpdate[DWM_MAX_WINDOWS];
+    BOOL NewFrame = FALSE;
+    ULONG Index;
+
+    for (Index = 0; Index < Count; ++Index)
+    {
+        ULONG Slot = Windows[Index].SurfaceId % DWM_MAX_WINDOWS;
+
+        if (Windows[Index].DxGlobalShare == 0 || Windows[Index].DxUpdateId == 0 ||
+            Windows[Index].DxUpdateId == LastUpdate[Slot])
+        {
+            continue;
+        }
+        LastUpdate[Slot] = Windows[Index].DxUpdateId;
+        NewFrame = TRUE;
+    }
+    return NewFrame;
+}
 
 static void
 DwmComposeLoop(HANDLE hStopEvent)
@@ -776,7 +809,8 @@ DwmComposeLoop(HANDLE hStopEvent)
     DWM_ATTACH att;
     HANDLE hWake;
     HANDLE hConnection;
-    HWND SettingsWindow;
+    HWND SettingsWindow = NULL;
+    DWM_GPU_INITIALIZE_RESULT InitializeResult;
     DWM_SETTINGS Settings = {DWM_EFFECT_ALL, FALSE, DwmGpuComposeIsActive};
     BOOL forceFull = TRUE;
     BOOL pointerChanged;
@@ -790,6 +824,8 @@ DwmComposeLoop(HANDLE hStopEvent)
     DWORD gpuLastOutputCheck = 0;
     DWORD gpuRetryLast = GetTickCount();
     ULONG gpuRetryFailures = 0;
+    BOOL gpuPreparing = FALSE;
+    BOOL compositionStarted = FALSE;
     WCHAR primaryOutput[CCHDEVICENAME] = L"";
     LONG vw, vh, primW, primH;
     ULONG ViewIndex;
@@ -799,8 +835,6 @@ DwmComposeLoop(HANDLE hStopEvent)
         DwmLog("DWM: screen DC unavailable\n");
         return;
     }
-
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
     primW = GetSystemMetrics(SM_CXSCREEN);
     primH = GetSystemMetrics(SM_CYSCREEN);
@@ -843,6 +877,9 @@ DwmComposeLoop(HANDLE hStopEvent)
         }
     }
 
+    if (!DwmGpuComposePrepare())
+        DwmLog("DWM: Direct3D device could not be prepared\n");
+
     RtlZeroMemory(&att, sizeof(att));
     att.Attach = 1;
     if ((LONG)NtUserCallOneParam((DWORD_PTR)&att, DWM_ROUTINE_ATTACH) < 0)
@@ -873,8 +910,18 @@ DwmComposeLoop(HANDLE hStopEvent)
 
     DwmCreateSessionShutdownEvent();
 
-    if (DwmGpuComposeInitialize(g_W, g_H))
-        OutputDebugStringA("DWM: Direct3D composition enabled; GPU copy to scanout\n");
+    InitializeResult = DwmGpuComposeInitialize(g_W, g_H);
+    if (InitializeResult == DWM_GPU_INITIALIZE_READY)
+    {
+        compositionStarted = TRUE;
+        DwmLog("DWM: Direct3D composition enabled; GPU copy to scanout\n");
+    }
+    else if (InitializeResult == DWM_GPU_INITIALIZE_FAILED)
+    {
+        DwmLog("DWM: Direct3D composition unavailable; falling back to direct display output\n");
+        goto Cleanup;
+    }
+    gpuPreparing = InitializeResult == DWM_GPU_INITIALIZE_PENDING;
 
     if (DwmSettingsRead(&Settings.Effects) != ERROR_SUCCESS)
         DwmLog("DWM: could not read effect preferences\n");
@@ -900,7 +947,6 @@ DwmComposeLoop(HANDLE hStopEvent)
         DwmSettingsUpdateRemote(&Settings);
         if (Settings.Changed)
         {
-            DwmBackdropReloadSettings();
             forceFull = TRUE;
             Settings.Changed = FALSE;
         }
@@ -948,8 +994,11 @@ DwmComposeLoop(HANDLE hStopEvent)
             if (Output == DWM_GPU_FAILED)
             {
                 DwmGpuComposeShutdown();
-                if (DwmGpuComposeInitialize(g_W, g_H))
+                if (DwmGpuComposeInitialize(g_W, g_H) == DWM_GPU_INITIALIZE_READY)
+                {
+                    compositionStarted = TRUE;
                     DwmLog("DWM: Direct3D device and swapchain recreated\n");
+                }
                 else
                     DwmLog("DWM: Direct3D output recovery deferred\n");
                 continue;
@@ -964,14 +1013,33 @@ DwmComposeLoop(HANDLE hStopEvent)
         {
             gpuRetryFailures = 0;
         }
-        else if (DwmGpuRetryDue(GetTickCount(), gpuRetryLast, gpuRetryFailures))
+        else if (DwmGpuComposePreparing())
         {
+            gpuPreparing = TRUE;
+        }
+        else if (gpuPreparing || DwmGpuRetryDue(GetTickCount(), gpuRetryLast, gpuRetryFailures))
+        {
+            BOOL prepared = gpuPreparing;
+
+            gpuPreparing = FALSE;
             gpuRetryLast = GetTickCount();
-            if (DwmGpuComposeInitialize(g_W, g_H))
+            InitializeResult = DwmGpuComposeInitialize(g_W, g_H);
+            if (InitializeResult == DWM_GPU_INITIALIZE_READY)
             {
-                DwmLog("DWM: Direct3D compositor available again\n");
+                compositionStarted = TRUE;
+                DwmLog(prepared ? "DWM: Direct3D composition enabled; GPU copy to scanout\n"
+                                : "DWM: Direct3D compositor available again\n");
                 forceFull = TRUE;
                 g_lastFrameQpc = 0;
+            }
+            else if (InitializeResult == DWM_GPU_INITIALIZE_PENDING)
+            {
+                gpuPreparing = TRUE;
+            }
+            else if (!compositionStarted)
+            {
+                DwmLog("DWM: Direct3D composition unavailable; falling back to direct display output\n");
+                goto Cleanup;
             }
             else if (gpuRetryFailures < DWM_GPU_RETRY_MAX_DOUBLINGS)
             {
@@ -1077,8 +1145,11 @@ DwmComposeLoop(HANDLE hStopEvent)
             g_originX = newOriginX;
             g_originY = newOriginY;
             DwmShadowInit(hdcScreen);
-            if (!DwmGpuComposeIsActive() && DwmGpuComposeInitialize(g_W, g_H))
+            if (!DwmGpuComposeIsActive() && DwmGpuComposeInitialize(g_W, g_H) == DWM_GPU_INITIALIZE_READY)
+            {
+                compositionStarted = TRUE;
                 DwmLog("DWM: native Direct3D compositor available\n");
+            }
             g_lastFrameQpc = 0;
             forceFull = TRUE;
             g_pointer.GpuActive = FALSE;
@@ -1097,8 +1168,11 @@ DwmComposeLoop(HANDLE hStopEvent)
             }
             gpuRetryFailures = 0;
             gpuRetryLast = GetTickCount();
-            if (!DwmGpuComposeIsActive() && DwmGpuComposeInitialize(g_W, g_H))
+            if (!DwmGpuComposeIsActive() && DwmGpuComposeInitialize(g_W, g_H) == DWM_GPU_INITIALIZE_READY)
+            {
+                compositionStarted = TRUE;
                 DwmLog("DWM: native Direct3D compositor available on the new output\n");
+            }
             g_lastFrameQpc = 0;
             forceFull = TRUE;
             g_pointer.GpuActive = FALSE;
@@ -1118,12 +1192,24 @@ DwmComposeLoop(HANDLE hStopEvent)
         screenRead = hdr->ScreenReadRequest;
         if (occludedService)
         {
+            BOOL newDxFrame = DwmHasNewDxFrame(wins, hdr->Count);
             DWORD sinceCompose = GetTickCount() - occludedComposeLast;
 
-            /* An occluded output still consumes frames and completes commits, at most once per refresh period. */
+            /* An occluded output composes readers and commits at once and other updates once per refresh period; the fetch has already consumed a Direct3D frame. */
             forceFull = TRUE;
-            if (screenRead == 0 && sinceCompose < DWM_OCCLUDED_FRAME_MS)
-                Sleep(DWM_OCCLUDED_FRAME_MS - sinceCompose);
+            if (screenRead == 0 && (screenMirrorNeeded == 0 || screenMirrorPrimed) &&
+                !dcompChanged && !hdr->DCompPending)
+            {
+                if (newDxFrame)
+                {
+                    for (i = 0; i < hdr->Count; ++i)
+                        DwmDxAcknowledgeSurface(&wins[i]);
+                    NtUserCallOneParam(DWM_PRESENTED_OCCLUDED, DWM_ROUTINE_PRESENTED);
+                    continue;
+                }
+                if (sinceCompose < DWM_OCCLUDED_FRAME_MS)
+                    Sleep(DWM_OCCLUDED_FRAME_MS - sinceCompose);
+            }
             occludedComposeLast = GetTickCount();
         }
         if (hdr->Dirty == 0 && !hdr->DCompPending && !dcompChanged && !dcompAnimating &&
@@ -1156,7 +1242,7 @@ DwmComposeLoop(HANDLE hStopEvent)
             BOOL refreshBackdrop = forceFull || hdr->FullDamage;
             BOOL windowDamage = hdr->DmgR > hdr->DmgL && hdr->DmgB > hdr->DmgT;
             BOOL contentDamage = hdr->ContentR > hdr->ContentL && hdr->ContentB > hdr->ContentT;
-            RECT damageParts[16];
+            RECT damageParts[8];
             ULONG damagePartCount = 0;
 
             if (forceFull || hdr->FullDamage ||
@@ -1209,7 +1295,7 @@ DwmComposeLoop(HANDLE hStopEvent)
                 {
                     static struct { ULONG SurfaceId; ULONGLONG UpdateId; } s_dxSeen[DWM_MAX_WINDOWS];
                     static ULONG s_dxSeenCount;
-                    RECT splitRects[12];
+                    RECT splitRects[6];
                     RECT splitUnion = {0, 0, 0, 0};
                     ULONG splitCount = 0;
                     BOOL splitExact = TRUE;
@@ -1496,8 +1582,9 @@ DwmComposeLoop(HANDLE hStopEvent)
                 for (i = 0; i < hdr->Count; ++i)
                     DwmDxAcknowledgeSurface(&wins[i]);
                 DwmVisualTreeAcknowledge(dcompBatchSeq);
-                if (DwmGpuComposeInitialize(g_W, g_H))
+                if (DwmGpuComposeInitialize(g_W, g_H) == DWM_GPU_INITIALIZE_READY)
                 {
+                    compositionStarted = TRUE;
                     DwmLog("DWM: Direct3D device and swapchain recreated after frame failure\n");
                     forceFull = TRUE;
                     continue;
@@ -1515,6 +1602,7 @@ DwmComposeLoop(HANDLE hStopEvent)
             DwmSweepViews();
     }
 
+Cleanup:
     if (SettingsWindow != NULL)
         DestroyWindow(SettingsWindow);
     DwmVisualTreeShutdown();

@@ -38,16 +38,19 @@ extern void func_wcsstr(void);
 extern void func_ApiSetMap(void);
 extern void func_AppendOnlyWrite(void);
 extern void func_BootLog(void);
+extern void func_ConDrvRelativeOpen(void);
 extern void func_DbgCommandString(void);
 extern void func_DebugRegisters(void);
 extern void func_DllLoadNotification(void);
 extern void func_DpcBehaviorRegistry(void);
 extern void func_FileStatInformation(void);
 extern void func_arm64_chpe(void);
+extern void func_arm64ec_stack_probe(void);
 extern void func_wow64_startup(void);
 extern void func_wow64_native_process(void);
 extern void func_KnownDlls(void);
 extern void func_LdrBaseAddressIndex(void);
+extern void func_LdrBoundImports(void);
 extern void func_LdrEnumResources(void);
 extern void func_LdrFindResource_U(void);
 extern void func_LdrForwarderPath(void);
@@ -91,6 +94,7 @@ extern void func_SyscallStub(void);
 extern void func_x87Exception(void);
 #endif
 #ifdef _M_ARM64
+extern void func_RtlRestoreContextArm64(void);
 extern void func_RtlVirtualUnwindEcContext(void);
 #endif
 #ifdef _M_RISCV64
@@ -106,6 +110,7 @@ extern void func_NtCreateSection(void);
 extern void func_NtCreateSection_CachedRead(void);
 extern void func_NtCreateSection_ConcurrentImage(void);
 extern void func_NtCreateThread(void);
+extern void func_PsAttributeProbe(void);
 extern void func_NtCreateThreadWin32(void);
 extern void func_NtDeleteKey(void);
 extern void func_NtDuplicateObject(void);
@@ -114,6 +119,7 @@ extern void func_NtFilterToken(void);
 extern void func_NtFlushInstructionCache(void);
 extern void func_NtFreeVirtualMemory(void);
 extern void func_NtGetContextThread(void);
+extern void func_NtGetNlsSectionPtr(void);
 extern void func_NtImpersonateAnonymousToken(void);
 extern void func_NtInitializeRegistry(void);
 extern void func_NtLoadUnloadKey(void);
@@ -158,9 +164,13 @@ extern void func_PipeMailslotSecurity(void);
 extern void func_NtQuerySystemEnvironmentValue(void);
 extern void func_NtQueryLicenseValue(void);
 extern void func_NtQuerySystemInformation(void);
+extern void func_NativeProcessorArchitecture(void);
+extern void func_FullPhysicalPages(void);
+extern void func_BasicMemoryPerformance(void);
 extern void func_NtQuerySystemMemoryInformation(void);
 extern void func_NtQueryValueKey(void);
 extern void func_NtQueryVolumeInformationFile(void);
+extern void func_FileFsFullSizeInformationEx(void);
 extern void func_VolumeDeviceOpen(void);
 extern void func_NtRaiseException(void);
 extern void func_NtReadFile(void);
@@ -364,14 +374,17 @@ const struct test winetest_testlist[] =
 
     { "AppendOnlyWrite",                func_AppendOnlyWrite },
     { "BootLog",                        func_BootLog },
+    { "ConDrvRelativeOpen",             func_ConDrvRelativeOpen },
     { "DbgCommandString",               func_DbgCommandString },
     { "DebugRegisters",                 func_DebugRegisters },
     { "DllLoadNotification",            func_DllLoadNotification },
     { "DpcBehaviorRegistry",            func_DpcBehaviorRegistry },
     { "FileStatInformation",            func_FileStatInformation },
     { "arm64_chpe",                     func_arm64_chpe },
+    { "arm64ec_stack_probe",             func_arm64ec_stack_probe },
     { "KnownDlls",                      func_KnownDlls },
     { "LdrBaseAddressIndex",            func_LdrBaseAddressIndex },
+    { "LdrBoundImports",                func_LdrBoundImports },
     { "LdrEnumResources",               func_LdrEnumResources },
     { "LdrFindResource_U",              func_LdrFindResource_U },
     { "LdrForwarderPath",               func_LdrForwarderPath },
@@ -416,6 +429,7 @@ const struct test winetest_testlist[] =
     { "x87Exception",                   func_x87Exception },
 #endif
 #ifdef _M_ARM64
+    { "RtlRestoreContextArm64",          func_RtlRestoreContextArm64 },
     { "RtlVirtualUnwindEcContext",      func_RtlVirtualUnwindEcContext },
 #endif
 #ifdef _M_RISCV64
@@ -431,6 +445,7 @@ const struct test winetest_testlist[] =
     { "NtCreateSection_CachedRead", func_NtCreateSection_CachedRead },
     { "NtCreateSection_ConcurrentImage", func_NtCreateSection_ConcurrentImage },
     { "NtCreateThread",                 func_NtCreateThread },
+    { "PsAttributeProbe",               func_PsAttributeProbe },
     { "NtCreateThreadWin32",            func_NtCreateThreadWin32 },
     { "NtDeleteKey",                    func_NtDeleteKey },
     { "NtDuplicateObject",              func_NtDuplicateObject },
@@ -439,6 +454,7 @@ const struct test winetest_testlist[] =
     { "NtFlushInstructionCache",        func_NtFlushInstructionCache },
     { "NtFreeVirtualMemory",            func_NtFreeVirtualMemory },
     { "NtGetContextThread",             func_NtGetContextThread },
+    { "NtGetNlsSectionPtr",             func_NtGetNlsSectionPtr },
     { "NtImpersonateAnonymousToken",    func_NtImpersonateAnonymousToken },
     { "NtInitializeRegistry",           func_NtInitializeRegistry },
     { "NtLoadUnloadKey",                func_NtLoadUnloadKey },
@@ -482,9 +498,13 @@ const struct test winetest_testlist[] =
     { "NtQuerySystemEnvironmentValue",  func_NtQuerySystemEnvironmentValue },
     { "NtQueryLicenseValue",            func_NtQueryLicenseValue },
     { "NtQuerySystemInformation",       func_NtQuerySystemInformation },
+    { "NativeProcessorArchitecture",   func_NativeProcessorArchitecture },
+    { "FullPhysicalPages",              func_FullPhysicalPages },
+    { "BasicMemoryPerformance",         func_BasicMemoryPerformance },
     { "NtQuerySystemMemoryInformation", func_NtQuerySystemMemoryInformation },
     { "NtQueryValueKey",                func_NtQueryValueKey },
     { "NtQueryVolumeInformationFile",   func_NtQueryVolumeInformationFile },
+    { "FileFsFullSizeInformationEx",    func_FileFsFullSizeInformationEx },
     { "VolumeDeviceOpen",               func_VolumeDeviceOpen },
     { "NtRaiseException",               func_NtRaiseException },
     { "NtReadFile",                     func_NtReadFile },

@@ -13,9 +13,13 @@ extern void func_dwmstack(void);
 extern void func_dwm_restart(void);
 extern void func_caption_cache(void);
 extern void func_client_format(void);
+extern void func_composition_effects(void);
 extern void func_composition_info(void);
+extern void func_dcomp_detach(void);
 extern void func_destroy_frames(void);
 extern void func_event_poll(void);
+extern void func_fallback_visibility(void);
+extern void func_gpu_prepare(void);
 extern void func_gpu_retry(void);
 extern void func_idle_cost(void);
 extern void func_motion_cost(void);
@@ -35,9 +39,13 @@ const struct test winetest_testlist[] =
     { "dwmstack", func_dwmstack },
     { "caption_cache", func_caption_cache },
     { "client_format", func_client_format },
+    { "composition_effects", func_composition_effects },
     { "composition_info", func_composition_info },
+    { "dcomp_detach", func_dcomp_detach },
     { "destroy_frames", func_destroy_frames },
     { "event_poll", func_event_poll },
+    { "fallback_visibility", func_fallback_visibility },
+    { "gpu_prepare", func_gpu_prepare },
     { "gpu_retry", func_gpu_retry },
     { "idle_cost", func_idle_cost },
     { "motion_cost", func_motion_cost },

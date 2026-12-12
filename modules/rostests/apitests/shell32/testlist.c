@@ -46,6 +46,7 @@ extern void func_CShellLink(void);
 extern void func_CShellLinkExecuteProcessHandle(void);
 extern void func_CUserNotification(void);
 extern void func_DragDrop(void);
+extern void func_DragDropAlt(void);
 extern void func_DriveOptimizeAvailability(void);
 extern void func_ExtractIconEx(void);
 extern void func_FileTypeName(void);
@@ -63,6 +64,7 @@ extern void func_ImageAssociations(void);
 extern void func_ILCreateFromPath(void);
 extern void func_ILIsEqual(void);
 extern void func_Int64ToString(void);
+extern void func_FolderViewSelectItem(void);
 extern void func_IShellFolderViewCB(void);
 extern void func_LockServer(void);
 extern void func_DesktopNetworkFind(void);
@@ -103,7 +105,9 @@ extern void func_ShellExecuteW(void);
 extern void func_ShellHook(void);
 extern void func_Shell_NotifyIconGetRect(void);
 extern void func_ShellState(void);
+extern void func_ShellStateDefaults(void);
 extern void func_SHGetAttributesFromDataObject(void);
+extern void func_SHFileOperationRename(void);
 extern void func_SHOpenFolderAndSelectItems(void);
 extern void func_SHGetComputerDisplayNameW(void);
 extern void func_SHGetFileInfo(void);
@@ -198,6 +202,7 @@ const struct test winetest_testlist[] =
     { "CShellLinkExecuteProcessHandle", func_CShellLinkExecuteProcessHandle },
     //{ "CUserNotification", func_CUserNotification }, // Test is broken on Win 2003
     { "DragDrop", func_DragDrop },
+    { "DragDropAlt", func_DragDropAlt },
     { "DriveOptimizeAvailability", func_DriveOptimizeAvailability },
     { "ExtractIconEx", func_ExtractIconEx },
     { "FileTypeName", func_FileTypeName },
@@ -215,6 +220,7 @@ const struct test winetest_testlist[] =
     { "ILCreateFromPath", func_ILCreateFromPath },
     { "ILIsEqual", func_ILIsEqual },
     { "Int64ToString", func_Int64ToString },
+    { "FolderViewSelectItem", func_FolderViewSelectItem },
     { "IShellFolderViewCB", func_IShellFolderViewCB },
     { "LockServer", func_LockServer },
     { "DesktopNetworkFind", func_DesktopNetworkFind },
@@ -255,7 +261,9 @@ const struct test winetest_testlist[] =
     { "ShellHook", func_ShellHook },
     { "Shell_NotifyIconGetRect", func_Shell_NotifyIconGetRect },
     { "ShellState", func_ShellState },
+    { "ShellStateDefaults", func_ShellStateDefaults },
     { "SHGetAttributesFromDataObject", func_SHGetAttributesFromDataObject },
+    { "SHFileOperationRename", func_SHFileOperationRename },
     { "SHOpenFolderAndSelectItems", func_SHOpenFolderAndSelectItems },
     { "SHGetComputerDisplayNameW", func_SHGetComputerDisplayNameW },
     { "SHGetFileInfo", func_SHGetFileInfo },

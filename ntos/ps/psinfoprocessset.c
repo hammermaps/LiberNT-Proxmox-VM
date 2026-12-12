@@ -389,6 +389,7 @@ NtSetInformationProcess(
     Status = PspCheckInformationClass(&PspSetProcessClasses[ProcessInformationClass],
                                       ProcessInformation,
                                       ProcessInformationLength,
+                                      NULL,
                                       PreviousMode);
     if (!NT_SUCCESS(Status)) return Status;
 
@@ -651,7 +652,8 @@ NtSetInformationProcess(
                                               sizeof(Value));
             if (!NT_SUCCESS(Status)) break;
 
-            KeSetDisableBoostProcess(&Process->Pcb, (BOOLEAN)(Value == 0));
+            ASSERT(ProcessInformationLength == sizeof(ULONG));
+            KeSetDisableBoostProcess(&Process->Pcb, (BOOLEAN)(Value != 0));
             Status = STATUS_SUCCESS;
             break;
 

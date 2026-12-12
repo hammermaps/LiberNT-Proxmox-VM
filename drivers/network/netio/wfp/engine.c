@@ -17,6 +17,15 @@ typedef struct _WFP_MATCH
     BOOLEAN Call;
 } WFP_MATCH, *PWFP_MATCH;
 
+typedef struct _WFP_FILTER_ENUM
+{
+    LIST_ENTRY Link;
+    PWFP_SESSION Owner;
+    ULONG Count;
+    ULONG Next;
+    UINT64 Ids[ANYSIZE_ARRAY];
+} WFP_FILTER_ENUM, *PWFP_FILTER_ENUM;
+
 static const GUID WfpUniversalSubLayerKey =
     { 0xeebecc03, 0xced4, 0x4380, { 0x81, 0x9a, 0x27, 0x34, 0x39, 0x7b, 0x2b, 0x74 } };
 
@@ -29,6 +38,7 @@ static LIST_ENTRY WfpSessions = { &WfpSessions, &WfpSessions };
 static LIST_ENTRY WfpProviders = { &WfpProviders, &WfpProviders };
 static LIST_ENTRY WfpSubLayers = { &WfpSubLayers, &WfpSubLayers };
 static LIST_ENTRY WfpFilters = { &WfpFilters, &WfpFilters };
+static LIST_ENTRY WfpFilterEnums = { &WfpFilterEnums, &WfpFilterEnums };
 static WFP_SUBLAYER WfpUniversalSubLayer;
 static KSEMAPHORE WfpTransactionLock;
 static LONG WfpInitState;
@@ -712,6 +722,37 @@ FwpmEngineOpen0(
     return STATUS_SUCCESS;
 }
 
+static
+VOID
+WfpFreeSessionEnums(
+    _In_ PWFP_SESSION Session)
+{
+    PWFP_FILTER_ENUM Enum;
+    PLIST_ENTRY Entry, Next;
+    LIST_ENTRY Closed;
+    KIRQL OldIrql;
+
+    InitializeListHead(&Closed);
+    KeAcquireSpinLock(&WfpLock, &OldIrql);
+    for (Entry = WfpFilterEnums.Flink; Entry != &WfpFilterEnums; Entry = Next)
+    {
+        Next = Entry->Flink;
+        Enum = CONTAINING_RECORD(Entry, WFP_FILTER_ENUM, Link);
+        if (Enum->Owner == Session)
+        {
+            RemoveEntryList(&Enum->Link);
+            InsertTailList(&Closed, &Enum->Link);
+        }
+    }
+    KeReleaseSpinLock(&WfpLock, OldIrql);
+
+    while (!IsListEmpty(&Closed))
+    {
+        Entry = RemoveHeadList(&Closed);
+        ExFreePoolWithTag(CONTAINING_RECORD(Entry, WFP_FILTER_ENUM, Link), WFP_TAG);
+    }
+}
+
 NTSTATUS
 NTAPI
 FwpmEngineClose0(
@@ -791,6 +832,7 @@ FwpmEngineClose0(
     KeAcquireSpinLock(&WfpLock, &OldIrql);
     RemoveEntryList(&Session->Link);
     KeReleaseSpinLock(&WfpLock, OldIrql);
+    WfpFreeSessionEnums(Session);
     ExFreePoolWithTag(Session, WFP_TAG);
     return STATUS_SUCCESS;
 }
@@ -2017,6 +2059,285 @@ FwpmFreeMemory0(
 }
 
 static
+BOOLEAN
+WfpFilterMatchesEnumLocked(
+    _In_ PWFP_FILTER Filter,
+    _In_opt_ const FWPM_FILTER_ENUM_TEMPLATE0 *Template)
+{
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+    ASSERT(Filter->LayerId < WfpLayerCount);
+
+    if (Filter->State & (WFP_STATE_DELETE_PENDING | WFP_STATE_UNCOMMITTED))
+    {
+        return FALSE;
+    }
+    if (Template == NULL)
+    {
+        return TRUE;
+    }
+    if (!IsEqualGUID(&WfpLayers[Filter->LayerId].Key, &Template->layerKey) ||
+        (Template->flags & FWP_FILTER_ENUM_FLAG_BOOTTIME_ONLY))
+    {
+        return FALSE;
+    }
+    if ((Filter->Flags & FWPM_FILTER_FLAG_DISABLED) && !(Template->flags & FWP_FILTER_ENUM_FLAG_INCLUDE_DISABLED))
+    {
+        return FALSE;
+    }
+    if (Template->providerKey != NULL &&
+        (!Filter->HasProvider || !IsEqualGUID(&Filter->ProviderKey, Template->providerKey)))
+    {
+        return FALSE;
+    }
+    if (Template->calloutKey != NULL &&
+        (Filter->Callout == NULL || !IsEqualGUID(&Filter->Callout->Key, Template->calloutKey)))
+    {
+        return FALSE;
+    }
+    /* FIXME: the template conditions, enumType and the SORTED/BEST_TERMINATING_MATCH flags do not narrow the enumeration */
+    return (Filter->Runtime.action.type & Template->actionMask) != 0;
+}
+
+static
+PWFP_FILTER_ENUM
+WfpFindFilterEnumLocked(
+    _In_ PWFP_SESSION Session,
+    _In_ HANDLE Handle)
+{
+    PWFP_FILTER_ENUM Enum;
+    PLIST_ENTRY Entry;
+
+    ASSERT(KeGetCurrentIrql() == DISPATCH_LEVEL);
+
+    for (Entry = WfpFilterEnums.Flink; Entry != &WfpFilterEnums; Entry = Entry->Flink)
+    {
+        Enum = CONTAINING_RECORD(Entry, WFP_FILTER_ENUM, Link);
+        if ((HANDLE)Enum == Handle)
+        {
+            return Enum->Owner == Session ? Enum : NULL;
+        }
+    }
+    return NULL;
+}
+
+NTSTATUS
+NTAPI
+FwpmFilterCreateEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _In_opt_ const FWPM_FILTER_ENUM_TEMPLATE0 *enumTemplate,
+    _Out_ HANDLE *enumHandle)
+{
+    PWFP_FILTER_ENUM Enum;
+    PWFP_SESSION Session;
+    PWFP_FILTER Filter;
+    PLIST_ENTRY Entry;
+    ULONG Count = 0;
+    KIRQL OldIrql;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+
+    if (enumHandle == NULL)
+    {
+        return STATUS_FWP_NULL_POINTER;
+    }
+    *enumHandle = NULL;
+
+    WfpInitialize();
+    Session = WfpFindSession(engineHandle);
+    if (Session == NULL)
+    {
+        return STATUS_INVALID_HANDLE;
+    }
+
+    KeAcquireSpinLock(&WfpLock, &OldIrql);
+    for (Entry = WfpFilters.Flink; Entry != &WfpFilters; Entry = Entry->Flink)
+    {
+        Filter = CONTAINING_RECORD(Entry, WFP_FILTER, Link);
+        if (WfpFilterMatchesEnumLocked(Filter, enumTemplate))
+        {
+            Count++;
+        }
+    }
+    KeReleaseSpinLock(&WfpLock, OldIrql);
+
+    Enum = ExAllocatePoolWithTag(NonPagedPoolNx,
+                                 FIELD_OFFSET(WFP_FILTER_ENUM, Ids) + max(Count, 1UL) * sizeof(UINT64),
+                                 WFP_TAG);
+    if (Enum == NULL)
+    {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Enum->Owner = Session;
+    Enum->Count = 0;
+    Enum->Next = 0;
+
+    KeAcquireSpinLock(&WfpLock, &OldIrql);
+    for (Entry = WfpFilters.Flink; Entry != &WfpFilters && Enum->Count < Count; Entry = Entry->Flink)
+    {
+        Filter = CONTAINING_RECORD(Entry, WFP_FILTER, Link);
+        if (WfpFilterMatchesEnumLocked(Filter, enumTemplate))
+        {
+            Enum->Ids[Enum->Count++] = Filter->Runtime.filterId;
+        }
+    }
+    if (WfpFindSessionLocked(engineHandle) != Session)
+    {
+        KeReleaseSpinLock(&WfpLock, OldIrql);
+        ExFreePoolWithTag(Enum, WFP_TAG);
+        return STATUS_INVALID_HANDLE;
+    }
+    InsertTailList(&WfpFilterEnums, &Enum->Link);
+    KeReleaseSpinLock(&WfpLock, OldIrql);
+
+    ASSERT(Enum->Count <= Count);
+    *enumHandle = (HANDLE)Enum;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+NTAPI
+FwpmFilterEnum0(
+    _In_ HANDLE engineHandle,
+    _In_ HANDLE enumHandle,
+    _In_ UINT32 numEntriesRequested,
+    _Outptr_result_buffer_(*numEntriesReturned) FWPM_FILTER0 ***entries,
+    _Out_ UINT32 *numEntriesReturned)
+{
+    PWFP_FILTER *Filters = NULL;
+    PWFP_FILTER_ENUM Enum;
+    PWFP_SESSION Session;
+    PWFP_FILTER Filter;
+    FWPM_FILTER0 **Array;
+    PUCHAR Cursor;
+    SIZE_T Size, Copy;
+    ULONG Count = 0, Wanted, Index;
+    NTSTATUS Status = STATUS_SUCCESS;
+    KIRQL OldIrql;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+
+    if (entries == NULL || numEntriesReturned == NULL)
+    {
+        return STATUS_FWP_NULL_POINTER;
+    }
+    *entries = NULL;
+    *numEntriesReturned = 0;
+
+    WfpInitialize();
+    Session = WfpFindSession(engineHandle);
+    if (Session == NULL)
+    {
+        return STATUS_INVALID_HANDLE;
+    }
+
+    KeAcquireSpinLock(&WfpLock, &OldIrql);
+    Enum = WfpFindFilterEnumLocked(Session, enumHandle);
+    if (Enum == NULL)
+    {
+        Status = STATUS_INVALID_HANDLE;
+    }
+    else
+    {
+        ASSERT(Enum->Next <= Enum->Count);
+        Wanted = min(numEntriesRequested, Enum->Count - Enum->Next);
+        if (Wanted != 0)
+        {
+            Filters = ExAllocatePoolWithTag(NonPagedPoolNx, Wanted * sizeof(*Filters), WFP_TAG);
+            if (Filters == NULL)
+            {
+                Status = STATUS_INSUFFICIENT_RESOURCES;
+            }
+        }
+        while (Filters != NULL && Count < Wanted && Enum->Next < Enum->Count)
+        {
+            Filter = WfpFindFilterLocked(NULL, Enum->Ids[Enum->Next++]);
+            if (Filter != NULL && !(Filter->State & WFP_STATE_UNCOMMITTED))
+            {
+                InterlockedIncrement(&Filter->References);
+                Filters[Count++] = Filter;
+            }
+        }
+    }
+    KeReleaseSpinLock(&WfpLock, OldIrql);
+    if (!NT_SUCCESS(Status) || Count == 0)
+    {
+        if (Filters != NULL)
+        {
+            ExFreePoolWithTag(Filters, WFP_TAG);
+        }
+        return Status;
+    }
+
+    Size = ALIGN_UP_BY(Count * sizeof(*Array), sizeof(UINT64));
+    for (Index = 0; Index < Count; Index++)
+    {
+        Size += ALIGN_UP_BY(WfpFilterCopySize(Filters[Index]), sizeof(UINT64));
+    }
+
+    Array = ExAllocatePoolWithTag(NonPagedPoolNx, Size, WFP_TAG);
+    if (Array == NULL)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+    }
+    else
+    {
+        Cursor = (PUCHAR)Array + ALIGN_UP_BY(Count * sizeof(*Array), sizeof(UINT64));
+        for (Index = 0; Index < Count; Index++)
+        {
+            Copy = WfpFilterCopySize(Filters[Index]);
+            Array[Index] = (FWPM_FILTER0 *)Cursor;
+            WfpBuildFilterCopy(Filters[Index], Array[Index], Copy);
+            Cursor += ALIGN_UP_BY(Copy, sizeof(UINT64));
+        }
+        ASSERT(Cursor == (PUCHAR)Array + Size);
+        *entries = Array;
+        *numEntriesReturned = Count;
+    }
+
+    for (Index = 0; Index < Count; Index++)
+    {
+        WfpDereferenceFilter(Filters[Index]);
+    }
+    ExFreePoolWithTag(Filters, WFP_TAG);
+    return Status;
+}
+
+NTSTATUS
+NTAPI
+FwpmFilterDestroyEnumHandle0(
+    _In_ HANDLE engineHandle,
+    _Inout_ HANDLE enumHandle)
+{
+    PWFP_FILTER_ENUM Enum;
+    PWFP_SESSION Session;
+    KIRQL OldIrql;
+
+    ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+
+    WfpInitialize();
+    Session = WfpFindSession(engineHandle);
+    if (Session == NULL)
+    {
+        return STATUS_INVALID_HANDLE;
+    }
+
+    KeAcquireSpinLock(&WfpLock, &OldIrql);
+    Enum = WfpFindFilterEnumLocked(Session, enumHandle);
+    if (Enum != NULL)
+    {
+        RemoveEntryList(&Enum->Link);
+    }
+    KeReleaseSpinLock(&WfpLock, OldIrql);
+    if (Enum == NULL)
+    {
+        return STATUS_INVALID_HANDLE;
+    }
+
+    ExFreePoolWithTag(Enum, WFP_TAG);
+    return STATUS_SUCCESS;
+}
+
+static
 NTSTATUS
 WfpRegisterCallout(
     _In_ const GUID *Key,
@@ -2506,7 +2827,31 @@ WfpClassify(
     _In_opt_ PVOID LayerDataContext,
     _Out_ FWPS_CLASSIFY_OUT0 *ClassifyOut)
 {
+    WfpClassifyInjected(LayerId,
+                        Values,
+                        ValueCount,
+                        Metadata,
+                        FlowId,
+                        0,
+                        LayerDataRoutine,
+                        LayerDataContext,
+                        ClassifyOut);
+}
+
+VOID
+WfpClassifyInjected(
+    _In_ UINT16 LayerId,
+    _In_reads_(ValueCount) FWPS_INCOMING_VALUE0 *Values,
+    _In_ ULONG ValueCount,
+    _In_ const FWPS_INCOMING_METADATA_VALUES0 *Metadata,
+    _In_ UINT64 FlowId,
+    _In_ UINT32 InjectorCalloutId,
+    _In_opt_ PWFP_LAYER_DATA_ROUTINE LayerDataRoutine,
+    _In_opt_ PVOID LayerDataContext,
+    _Out_ FWPS_CLASSIFY_OUT0 *ClassifyOut)
+{
     WFP_MATCH Matches[WFP_MAX_MATCHES];
+    ULONG InjectorWeight = MAXULONG;
     FWPS_INCOMING_VALUES0 Incoming;
     PWFP_SUBLAYER SubLayer = NULL;
     PWFP_CALLOUT Callout;
@@ -2536,6 +2881,12 @@ WfpClassify(
             (Filter->Flags & FWPM_FILTER_FLAG_DISABLED) || !WfpMatchFilter(Filter, Values, ValueCount))
         {
             continue;
+        }
+
+        if (InjectorCalloutId != 0 && Filter->Callout != NULL && Filter->Callout->Id == InjectorCalloutId)
+        {
+            ASSERT(Filter->SubLayer != NULL);
+            InjectorWeight = Filter->SubLayer->Weight;
         }
 
         Match = &Matches[Count];
@@ -2572,6 +2923,17 @@ WfpClassify(
     {
         Match = &Matches[Index];
         Filter = Match->Filter;
+        if (Action == FWP_ACTION_BLOCK && (LayerId == FWPS_LAYER_STREAM_V4 || LayerId == FWPS_LAYER_STREAM_V6))
+        {
+            /* A blocked stream segment leaves the stream: no later callout inspects it */
+            break;
+        }
+        if (InjectorCalloutId != 0 &&
+            ((ULONG)Filter->SubLayer->Weight >= InjectorWeight ||
+             (Filter->Callout != NULL && Filter->Callout->Id == InjectorCalloutId)))
+        {
+            continue;
+        }
         if (Filter->SubLayer != SubLayer)
         {
             SubLayer = Filter->SubLayer;

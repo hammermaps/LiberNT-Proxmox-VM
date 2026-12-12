@@ -2018,8 +2018,6 @@ RtlGetFullPathName_UEx(
     if (BytesRequired) *BytesRequired = Length;
     return Status;
 }
-#endif /* NTDDI_VERSION >= NTDDI_WIN7 */
-
 /******************************************************************
  *    RtlGetFullPathName_U  (NTDLL.@)
  *

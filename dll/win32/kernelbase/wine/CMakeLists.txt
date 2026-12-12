@@ -8,7 +8,6 @@ add_definitions(
     -Dwcsnicmp=_wcsnicmp
     -Dwcsicmp=_wcsicmp
     -Dstrnicmp=_strnicmp
-    -Dswprintf=_swprintf
     -D_KERNELBASE_)
 
 include_directories(BEFORE ${REACTOS_SOURCE_DIR}/sdk/include/wine)

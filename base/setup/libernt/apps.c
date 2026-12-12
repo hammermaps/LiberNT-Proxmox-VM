@@ -76,10 +76,70 @@ IsOobeAppPresent(
     _In_ HINF hInf,
     _In_ PCWSTR Section)
 {
+    static const DWORD Views[] = {KEY_WOW64_64KEY, KEY_WOW64_32KEY};
+    WCHAR Runtime[16];
     WCHAR Path[MAX_PATH];
+    WCHAR Value[64];
+    INFCONTEXT Context;
+    DWORD Index, Installed, Size, Type;
+    HKEY Key;
+    LSTATUS Status;
 
-    return GetInfString(hInf, Section, L"Detect", Path, ARRAYSIZE(Path)) &&
-           GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES;
+    if (GetInfString(hInf, Section, L"DetectVCRuntime", Runtime, ARRAYSIZE(Runtime)))
+    {
+        if (FAILED(StringCchPrintfW(Path, ARRAYSIZE(Path),
+                                   L"SOFTWARE\\Microsoft\\VisualStudio\\14.0\\VC\\Runtimes\\%s", Runtime)))
+        {
+            DPRINT1("Invalid VC runtime detector in %S\n", Section);
+            return FALSE;
+        }
+        for (Index = 0; Index < ARRAYSIZE(Views); ++Index)
+        {
+            Status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, Path, 0,
+                                   KEY_QUERY_VALUE | Views[Index], &Key);
+            if (Status == ERROR_SUCCESS)
+            {
+                Size = sizeof(Installed);
+                Status = RegQueryValueExW(Key, L"Installed", NULL, &Type, (PBYTE)&Installed, &Size);
+                RegCloseKey(Key);
+                if (Status == ERROR_SUCCESS)
+                {
+                    if (Type != REG_DWORD || Size != sizeof(Installed))
+                        DPRINT1("Invalid VC runtime Installed value in %S\n", Path);
+                    else if (Installed == 1)
+                        return TRUE;
+                }
+            }
+            if (Status != ERROR_SUCCESS && Status != ERROR_FILE_NOT_FOUND && Status != ERROR_PATH_NOT_FOUND)
+            {
+                DPRINT1("Cannot query VC runtime %S in view 0x%lx: %ld\n", Runtime, Views[Index], Status);
+            }
+        }
+        return FALSE;
+    }
+
+    if (GetInfString(hInf, Section, L"Detect", Path, ARRAYSIZE(Path)) &&
+        GetFileAttributesW(Path) != INVALID_FILE_ATTRIBUTES)
+    {
+        return TRUE;
+    }
+
+    if (!SetupFindFirstLineW(hInf, Section, L"DetectRegistry", &Context) ||
+        !SetupGetStringFieldW(&Context, 1, Path, ARRAYSIZE(Path), NULL) ||
+        !SetupGetStringFieldW(&Context, 2, Value, ARRAYSIZE(Value), NULL))
+    {
+        return FALSE;
+    }
+
+    Size = sizeof(Installed);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, Path, Value, RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY,
+                     NULL, &Installed, &Size) == ERROR_SUCCESS && Installed)
+    {
+        return TRUE;
+    }
+    Size = sizeof(Installed);
+    return RegGetValueW(HKEY_LOCAL_MACHINE, Path, Value, RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6432KEY,
+                        NULL, &Installed, &Size) == ERROR_SUCCESS && Installed;
 }
 
 ULONG
@@ -519,7 +579,10 @@ DownloadFile(
 
         hr = IBackgroundCopyJob_GetState(Job, &State);
         if (FAILED(hr))
+        {
+            hrJob = hr;
             break;
+        }
 
         if (SUCCEEDED(IBackgroundCopyJob_GetProgress(Job, &JobProgress)))
         {
@@ -736,6 +799,8 @@ OobeResultText(
 
     if (!FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_MAX_WIDTH_MASK,
                         NULL, Result, 0, Message, (DWORD)cchMessage, NULL) &&
+        !FormatMessageW(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_MAX_WIDTH_MASK,
+                        GetModuleHandleW(L"ntdll.dll"), Result, 0, Message, (DWORD)cchMessage, NULL) &&
         !LoadStringW(GetModuleHandleW(NULL), IDS_OOBE_UNKNOWN_ERROR, Message, (INT)cchMessage))
         Message[0] = UNICODE_NULL;
     Length = wcslen(Message);
@@ -837,7 +902,8 @@ InstallDownloadedOobeApp(
     {
         WCHAR Message[256], Code[16];
         OobeResultText(App->Result, Message, ARRAYSIZE(Message), Code, ARRAYSIZE(Code));
-        DPRINT1("Component %S was not installed: %S (%S)\n", App->Name, Message, Code);
+        DPRINT1("Component %S was not installed: %S (%S); installer retained at %S\n",
+                App->Name, Message, Code, Path);
     }
     return App->Result;
 }

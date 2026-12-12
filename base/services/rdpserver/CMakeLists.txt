@@ -17,7 +17,7 @@ else()
     add_cd_file(FILE ${RDPSERVER_OPENH264_DLL} DESTINATION reactos/system32/rdpserver NAME_ON_CD openh264.dll FOR all)
 endif()
 
-add_executable(rdpserver rdpserver.c agent.c broker.c desktop.c transfer.c gfx.c clearenc.c framemove.c experience.c videodetect.c openh264.c secret.c tilekey.c gfxcaps.c sessionstate.c)
+add_executable(rdpserver rdpserver.c agent.c broker.c desktop.c transfer.c transferfs.c gfx.c clearenc.c framemove.c experience.c videodetect.c openh264.c secret.c tilekey.c gfxcaps.c sessionstate.c)
 target_include_directories(rdpserver PRIVATE ${REACTOS_SOURCE_DIR}/sdk/include/libernt/subsys)
 target_compile_definitions(rdpserver PRIVATE __STDC_NO_THREADS__=1)
 if(NOT MSVC)

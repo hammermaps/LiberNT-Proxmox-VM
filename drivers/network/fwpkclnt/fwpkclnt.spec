@@ -87,9 +87,9 @@
 @ stub FwpmEngineGetSecurityInfo0
 @ stub FwpmEngineSetOption0
 @ stub FwpmEngineSetSecurityInfo0
-@ stub FwpmFilterCreateEnumHandle0
-@ stub FwpmFilterDestroyEnumHandle0
-@ stub FwpmFilterEnum0
+@ stdcall -thunk FwpmFilterCreateEnumHandle0(ptr ptr ptr) netio.FwpmFilterCreateEnumHandle0
+@ stdcall -thunk FwpmFilterDestroyEnumHandle0(ptr ptr) netio.FwpmFilterDestroyEnumHandle0
+@ stdcall -thunk FwpmFilterEnum0(ptr ptr long ptr ptr) netio.FwpmFilterEnum0
 @ stub FwpmFilterGetSecurityInfoByKey0
 @ stub FwpmFilterSetSecurityInfoByKey0
 @ stub FwpmIPsecS2STunnelAddConditions0
@@ -241,7 +241,7 @@
 @ stub FwpsRequestEndpointDeleteNotification0
 @ stub FwpsSignalIPsecDecryptCompleteIkeV20
 @ stub FwpsStreamContinue0
-@ stub FwpsStreamInjectAsync0
+@ stdcall -thunk FwpsStreamInjectAsync0(ptr ptr long int64 long long long ptr ptr ptr ptr) netio.FwpsStreamInjectAsync0
 @ stub FwpsTcpIpDispatchTableAndGlobalsSet0
 @ stub FwpsTcpIpDispatchTableClear0
 @ stub FwpsVirtualIfTunnelInfoGet0

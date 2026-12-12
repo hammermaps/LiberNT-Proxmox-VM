@@ -34,6 +34,8 @@
 
 WINE_DEFAULT_DEBUG_CHANNEL(kernelbase);
 
+NTSTATUS NTAPI NtLockProductActivationKeys(PULONG pPrivateVer, PULONG pSafeMode);
+
 
 BOOL is_wow64 = FALSE;
 
