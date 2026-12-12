@@ -1198,53 +1198,6 @@ static LONG INTERNET_GetProxySettings( proxyinfo_t *lpwpi )
 #endif
 }
 
-static void init_global_proxy(void)
-{
-    const WCHAR *envproxy;
-
-    EnterCriticalSection( &WININET_cs );
-    if (global_proxy.flags) goto done;
-
-    INTERNET_LoadProxySettings( &global_proxy );
-    if (global_proxy.flags & PROXY_TYPE_PROXY || !(envproxy = _wgetenv( L"http_proxy" )))
-        goto done;
-
-    if (parse_proxy_url( &global_proxy, envproxy ))
-    {
-        global_proxy.flags |= PROXY_TYPE_PROXY;
-        global_proxy.proxyBypass = wcsdup(_wgetenv( L"no_proxy" ));
-        TRACE("http proxy (from environment) = %s\n", debugstr_w(global_proxy.proxy));
-        TRACE("http proxy bypass (from environment) = %s\n", debugstr_w(global_proxy.proxyBypass));
-    }
-    else
-    {
-        WARN("failed to parse http_proxy value %s\n", debugstr_w(envproxy));
-    }
-
-done:
-    LeaveCriticalSection( &WININET_cs );
-}
-
-/***********************************************************************
- *           INTERNET_GetProxySettings
- *
- * Loads process-wide proxy settings into lpwpi.
- */
-static LONG INTERNET_GetProxySettings( proxyinfo_t *lpwpi )
-{
-    init_global_proxy();
-
-    memset(lpwpi, 0, sizeof(*lpwpi));
-    EnterCriticalSection( &WININET_cs );
-    lpwpi->flags = global_proxy.flags;
-    lpwpi->proxy = wcsdup( global_proxy.proxy );
-    lpwpi->proxyBypass = wcsdup( global_proxy.proxyBypass );
-    lpwpi->proxyUsername = wcsdup( global_proxy.proxyUsername );
-    lpwpi->proxyPassword = wcsdup( global_proxy.proxyPassword );
-    LeaveCriticalSection( &WININET_cs );
-    return ERROR_SUCCESS;
-}
-
 /***********************************************************************
  *           INTERNET_ConfigureProxy
  */

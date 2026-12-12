@@ -386,7 +386,6 @@ DefWndDoSizeMove(PWND pwnd, WORD wParam)
    }
 
    hdc = UserGetDCEx( pWndParent, 0, DCX_CACHE );
-   SnapPreviewInit(&snapPreview);
    if (iconic)
    {
        DragCursor = pwnd->pcls->spicn;

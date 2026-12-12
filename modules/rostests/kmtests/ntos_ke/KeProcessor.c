@@ -15,10 +15,7 @@
 
 static
 VOID
-CheckStallDuration(
-    _In_z_ PCSTR Description,
-    _In_ ULONG MicroSeconds,
-    _In_ ULONG Iterations)
+KeStallExecutionProcessorTest(VOID)
 {
     KeStallExecutionProcessor(1);
     KeStallExecutionProcessor(50);

@@ -131,8 +131,10 @@ IntVideoPortFilterResourceRequirements(
     PVIDEO_PORT_DEVICE_EXTENSION DeviceExtension;
     PVIDEO_ACCESS_RANGE AccessRanges;
     ULONG AccessRangeCount, ListSize, i;
+    ULONG AlternativeCount, Alt;
     PIO_RESOURCE_REQUIREMENTS_LIST ResList;
     PIO_RESOURCE_REQUIREMENTS_LIST OldResList = IrpStack->Parameters.FilterResourceRequirements.IoResourceRequirementList;
+    PIO_RESOURCE_LIST OldAlt, NewAlt;
     PIO_RESOURCE_DESCRIPTOR CurrentDescriptor;
     NTSTATUS Status;
 
@@ -175,6 +177,7 @@ IntVideoPortFilterResourceRequirements(
         }
 
         /* Already one there so let's add to it */
+        AlternativeCount = OldResList->AlternativeLists;
         ListSize = OldResList->ListSize + sizeof(IO_RESOURCE_DESCRIPTOR) * AccessRangeCount;
         ResList = ExAllocatePool(NonPagedPool,
                                  ListSize);

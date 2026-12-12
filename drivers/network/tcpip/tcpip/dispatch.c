@@ -1656,33 +1656,6 @@ NTSTATUS DispTdiQueryInformationEx(
             if (!NT_SUCCESS(Status))
                 goto fetch_cleanup;
 
-            /* Build MDLs that wrap the KERNEL-pool buffers. These are
-             * always valid in any process context, so the legacy
-             * CopyBufferToBufferChain calls in InfoTdi* work without
-             * touching user memory. */
-            InputMdl = IoAllocateMdl(QueryContext->KernelInputBuffer,
-                sizeof(TCP_REQUEST_QUERY_INFORMATION_EX), FALSE, FALSE, NULL);
-            OutputMdl = IoAllocateMdl(QueryContext->KernelOutputBuffer,
-                OutputBufferLength, FALSE, FALSE, NULL);
-
-            if (!InputMdl || !OutputMdl)
-            {
-                Status = STATUS_INSUFFICIENT_RESOURCES;
-                goto fetch_cleanup;
-            }
-
-            MmBuildMdlForNonPagedPool(InputMdl);
-            MmBuildMdlForNonPagedPool(OutputMdl);
-            InputMdlLocked = TRUE;    /* not locked, but treated as such for cleanup */
-            OutputMdlLocked = TRUE;
-
-            /* Save the original user pointers so completion can copy back. */
-            QueryContext->UserInputBuffer  = InputBuffer;
-            QueryContext->UserOutputBuffer = OutputBuffer;
-            QueryContext->UserOutputLength = OutputBufferLength;
-
-        fetch_cleanup:
-            ;
 
             /* Build MDLs that wrap the KERNEL-pool buffers. These are
              * always valid in any process context, so the legacy

@@ -22,6 +22,7 @@
 #define EHCI_RECLAIM_TIMEOUT  (100ULL * 10000)
 
 USBPORT_REGISTRATION_PACKET RegPacket;
+unsigned long g_EhciTraceMask = 0;
 
 /* Forward declarations for local routines referenced before definition */
 VOID
@@ -2092,7 +2093,6 @@ EHCI_PollAsyncReclaim(IN PEHCI_EXTENSION EhciExtension)
 
     if (EhciExtension->AsyncReclaimState == EHCI_RECLAIM_IDLE)
         return;
-    }
 
     Command.AsULONG = READ_REGISTER_ULONG(&Regs->HcCommand.AsULONG);
     Status.AsULONG = READ_REGISTER_ULONG(&Regs->HcStatus.AsULONG);
@@ -2414,13 +2414,6 @@ EHCI_ControlTransfer(IN PEHCI_EXTENSION EhciExtension,
     if (EhciEndpoint->RemainTDs < EHCI_MAX_CONTROL_TD_COUNT)
         return MP_STATUS_FAILURE;
 
-#if DBG
-    EHCI_DumpScatterGatherList("EHCI_ControlTransfer",
-                               TransferParameters,
-                               SgList);
-    EHCI_DumpSetupPacket(&TransferParameters->SetupPacket);
-#endif
-
     EhciExtension->PendingTransfers++;
     EhciEndpoint->PendingTDs++;
 
@@ -2637,11 +2630,6 @@ EHCI_BulkTransfer(IN PEHCI_EXTENSION EhciExtension,
 
     if (TransferParameters->TransferBufferLength)
     {
-#if DBG
-        EHCI_DumpScatterGatherList("EHCI_BulkTransfer",
-                                   TransferParameters,
-                                   SgList);
-#endif
         while (TransferedLen < TransferParameters->TransferBufferLength)
         {
             TD = EHCI_AllocTd(EhciExtension, EhciEndpoint);
@@ -2821,14 +2809,6 @@ EHCI_InterruptTransfer(IN PEHCI_EXTENSION EhciExtension,
 
     while (TransferedLen < TransferParameters->TransferBufferLength)
     {
-#if DBG
-        if (TransferedLen == 0)
-        {
-            EHCI_DumpScatterGatherList("EHCI_InterruptTransfer",
-                                       TransferParameters,
-                                       SgList);
-        }
-#endif
         TD = EHCI_AllocTd(EhciExtension, EhciEndpoint);
 
         if (!TD)
@@ -3574,7 +3554,6 @@ EHCI_ProcessDoneAsyncTd(IN PEHCI_EXTENSION EhciExtension,
 
         LengthTransfered = TD->LengthThisTD - TD->HwTD.Token.TransferBytes;
 
-#if DBG
         if (TD->HwTD.Token.PIDCode != EHCI_TD_TOKEN_PID_SETUP)
         {
             ULONG Remaining = 0;

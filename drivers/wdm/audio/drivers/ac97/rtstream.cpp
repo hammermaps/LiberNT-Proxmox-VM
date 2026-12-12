@@ -23,15 +23,6 @@ IMP_CMiniportStream_QueryInterface(CAC97MiniportWaveRTStream, IMiniportWaveRTStr
 IMP_CMiniportStream_SetFormat(CAC97MiniportWaveRTStream);
 IMP_CMiniport_SetState(CAC97MiniportWaveRTStream);
 
-/* MmGetPhysicalAddress is declared in ntddk.h (not wdm.h).
- * Provide a local declaration so portcls-based drivers can use it. */
-extern "C" PHYSICAL_ADDRESS NTAPI MmGetPhysicalAddress(_In_ PVOID BaseAddress);
-
-/* Provide method implementations using the CMiniportStream helper macros */
-IMP_CMiniportStream_QueryInterface(CAC97MiniportWaveRTStream, IMiniportWaveRTStream);
-IMP_CMiniportStream_SetFormat(CAC97MiniportWaveRTStream);
-IMP_CMiniport_SetState(CAC97MiniportWaveRTStream);
-
 /*****************************************************************************
  * General Info
  *****************************************************************************

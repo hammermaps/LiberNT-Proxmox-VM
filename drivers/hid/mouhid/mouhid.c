@@ -427,24 +427,6 @@ MouHid_CreateCompletion(
     return STATUS_MORE_PROCESSING_REQUIRED;
 }
 
-static
-VOID
-MouHid_StopRead(
-    IN PMOUHID_DEVICE_EXTENSION DeviceExtension)
-{
-    if (!DeviceExtension->ReadReportActive)
-        return;
-
-    /* request stopping of the report cycle */
-    DeviceExtension->StopReadReport = TRUE;
-
-    /* cancel irp */
-    IoCancelIrp(DeviceExtension->Irp);
-
-    /* wait until the read completion routine has stopped the report cycle */
-    KeWaitForSingleObject(&DeviceExtension->ReadCompletionEvent, Executive, KernelMode, FALSE, NULL);
-}
-
 NTSTATUS
 NTAPI
 MouHid_Create(

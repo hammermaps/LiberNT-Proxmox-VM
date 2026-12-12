@@ -1112,60 +1112,6 @@ USBH_IoctlGetHubInformationEx(IN PUSBHUB_FDO_EXTENSION HubExtension,
 
 NTSTATUS
 NTAPI
-USBH_IoctlGetHubInformationEx(IN PUSBHUB_FDO_EXTENSION HubExtension,
-                              IN PIRP Irp)
-{
-    PUSB_HUB_INFORMATION_EX HubInfo;
-    PIO_STACK_LOCATION IoStack;
-    ULONG BufferLength;
-    NTSTATUS Status = STATUS_SUCCESS;
-    BOOLEAN IsRoot;
-    ULONG CopyLength;
-
-    DPRINT("USBH_IoctlGetHubInformationEx ... \n");
-
-    IoStack = IoGetCurrentIrpStackLocation(Irp);
-    BufferLength = IoStack->Parameters.DeviceIoControl.OutputBufferLength;
-
-    if (BufferLength < sizeof(USB_HUB_INFORMATION_EX) ||
-        !Irp->AssociatedIrp.SystemBuffer)
-    {
-        Status = STATUS_BUFFER_TOO_SMALL;
-        USBH_CompleteIrp(Irp, Status);
-        return Status;
-    }
-
-    HubInfo = Irp->AssociatedIrp.SystemBuffer;
-    RtlZeroMemory(HubInfo, BufferLength);
-
-    IsRoot = (HubExtension->LowerPDO == HubExtension->RootHubPdo);
-
-    if (IsRoot)
-        HubInfo->HubType = UsbRootHub;
-    else if (HubExtension->HubFlags & USBHUB_FDO_FLAG_USB20_HUB)
-        HubInfo->HubType = Usb20Hub;
-    else
-        HubInfo->HubType = Usb20Hub;
-
-    if (HubExtension->HubDescriptor)
-    {
-        HubInfo->HighestPortNumber = HubExtension->HubDescriptor->bNumberOfPorts;
-
-        CopyLength = min(sizeof(HubInfo->u.UsbHubDescriptor),
-                         HubExtension->HubDescriptor->bDescriptorLength);
-        RtlCopyMemory(&HubInfo->u.UsbHubDescriptor,
-                      HubExtension->HubDescriptor,
-                      CopyLength);
-    }
-
-    Irp->IoStatus.Information = sizeof(USB_HUB_INFORMATION_EX);
-    USBH_CompleteIrp(Irp, Status);
-
-    return Status;
-}
-
-NTSTATUS
-NTAPI
 USBH_IoctlGetNodeConnectionAttributes(IN PUSBHUB_FDO_EXTENSION HubExtension,
                                       IN PIRP Irp)
 {

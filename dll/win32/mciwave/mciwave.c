@@ -1687,7 +1687,7 @@ static DWORD WAVE_mciStatus(MCIDEVICEID wDevID, DWORD dwFlags, LPMCI_STATUS_PARM
 #ifdef __REACTOS__
 		if (wmw->lpFileName && !wmw->lpFileName[0])
 		    break;
-#endif
+#else
 		return MCIERR_UNSUPPORTED_FUNCTION;
 #endif
 	    }

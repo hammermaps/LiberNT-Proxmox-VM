@@ -37,15 +37,6 @@
 #ifndef DIPROP_LOGICALRANGE
 #define DIPROP_LOGICALRANGE MAKEDIPROP(19)
 #endif
-#ifndef DIPROPPOINTER
-typedef struct DIPROPPOINTER
-{
-    DIPROPHEADER diph;
-    UINT_PTR uData;
-} DIPROPPOINTER, *LPDIPROPPOINTER;
-typedef const DIPROPPOINTER *LPCDIPROPPOINTER;
-#endif
-#define wReportId wReserved
 #endif
 
 extern HINSTANCE DINPUT_instance;

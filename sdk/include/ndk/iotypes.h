@@ -91,6 +91,8 @@ extern POBJECT_TYPE NTSYSAPI IoDriverObjectType;
 //
 // NtCreateFile Attributes
 //
+#undef FILE_ATTRIBUTE_VALID_FLAGS
+#undef FILE_ATTRIBUTE_VALID_SET_FLAGS
 #define FILE_ATTRIBUTE_VALID_FLAGS              0x005affb7
 #define FILE_ATTRIBUTE_VALID_SET_FLAGS          0x001a31a7
 
