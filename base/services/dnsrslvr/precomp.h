@@ -65,6 +65,7 @@ DnsIntCacheGetEntryByName(
     LPCWSTR Name,
     WORD wType,
     DWORD dwFlags,
+    BOOL HostsOnly,
     PDNS_RECORDW *Record);
 
 VOID

@@ -7,6 +7,7 @@
  */
 
 #include "precomp.h"
+#include <libernt/vpndns.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -100,6 +101,7 @@ R_ResolverQuery(
 {
     PDNS_RECORDW Record;
     DNS_STATUS Status = ERROR_SUCCESS;
+    BOOL HostsOnly = FALSE;
 
     DPRINT("R_ResolverQuery(%S %S %x %lx %p %p)\n",
            pszServerName, pszName, wType, dwFlags, dwRecords, ppResultRecords);
@@ -109,6 +111,18 @@ R_ResolverQuery(
 
     if ((dwFlags & DNS_QUERY_WIRE_ONLY) != 0 && (dwFlags & DNS_QUERY_NO_WIRE_QUERY) != 0)
         return ERROR_INVALID_PARAMETER;
+
+    if (!(dwFlags & DNS_QUERY_WIRE_ONLY))
+    {
+        Status = DnsIntVpnDnsActive(&HostsOnly);
+        if (Status != ERROR_SUCCESS)
+        {
+            *ppResultRecords = NULL;
+            if (dwRecords)
+                *dwRecords = 0;
+            return Status;
+        }
+    }
 
     if (dwFlags & DNS_QUERY_WIRE_ONLY)
     {
@@ -124,6 +138,7 @@ R_ResolverQuery(
         Status = DnsIntCacheGetEntryByName(pszName,
                                            wType,
                                            dwFlags,
+                                           HostsOnly,
                                            ppResultRecords);
     }
     else
@@ -132,15 +147,15 @@ R_ResolverQuery(
         Status = DnsIntCacheGetEntryByName(pszName,
                                            wType,
                                            dwFlags,
+                                           HostsOnly,
                                            ppResultRecords);
         if (Status == DNS_INFO_NO_RECORDS)
         {
+            BOOL UsedVpnDns;
+
             DPRINT("DNS query!\n");
-            Status = Query_Main(pszName,
-                                wType,
-                                dwFlags,
-                                ppResultRecords);
-            if (Status == ERROR_SUCCESS)
+            Status = DnsIntQueryWithPolicy(pszName, wType, dwFlags, ppResultRecords, &UsedVpnDns);
+            if (Status == ERROR_SUCCESS && !UsedVpnDns)
             {
                 DPRINT("DNS query successful!\n");
                 DnsIntCacheAddEntry(pszName, wType, *ppResultRecords, FALSE);

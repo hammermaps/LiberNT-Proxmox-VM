@@ -11,7 +11,9 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
+#include <netioapi.h>
 #include <strsafe.h>
+#include <libernt/vpndns.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -32,6 +34,9 @@
 typedef struct _RESOLVER_SERVER
 {
     SOCKADDR_INET Address;
+    SOCKADDR_INET Source;
+    NET_IFINDEX InterfaceIndex;
+    SOCKET Socket;
     ULONG Adapter;
     ULONG Rank;
     BOOL Sent;
@@ -57,6 +62,7 @@ typedef struct _RESOLVER_ADAPTER
 
 typedef struct _RESOLVER_CONFIG
 {
+    BOOL Scoped;
     RESOLVER_ADAPTER Adapters[DNS_MAX_ADAPTERS];
     ULONG AdapterCount;
     RESOLVER_SERVER Servers[DNS_MAX_SERVERS];
@@ -142,9 +148,126 @@ ResolverReadRegistryString(PCWSTR Value, PWSTR Buffer, DWORD Count)
     RegCloseKey(Key);
 }
 
+static DWORD
+ResolverReadVpnPolicy(PLIBERNT_VPN_DNS_INTERFACE *Interfaces, PULONG Count, PBOOL Forced)
+{
+    PLIBERNT_VPN_DNS_INTERFACE Policy;
+    HKEY Key;
+    DWORD Status, Size, i;
+
+    *Interfaces = NULL;
+    *Count = 0;
+    *Forced = FALSE;
+    Status = RegOpenKeyExW(HKEY_LOCAL_MACHINE, LIBERNT_VPN_DNS_KEY, 0, KEY_QUERY_VALUE, &Key);
+    if (Status != ERROR_SUCCESS)
+        return Status == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : Status;
+
+    Size = 0;
+    Status = RegGetValueW(Key, NULL, LIBERNT_VPN_DNS_VALUE, RRF_RT_REG_BINARY, NULL, NULL, &Size);
+    if (Status != ERROR_SUCCESS)
+    {
+        RegCloseKey(Key);
+        return Status == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : Status;
+    }
+    Size = LIBERNT_VPN_DNS_MAX_INTERFACES * sizeof(*Policy);
+    Policy = HeapAlloc(GetProcessHeap(), 0, Size);
+    if (!Policy)
+    {
+        RegCloseKey(Key);
+        return ERROR_OUTOFMEMORY;
+    }
+    Status = RegGetValueW(Key, NULL, LIBERNT_VPN_DNS_VALUE, RRF_RT_REG_BINARY, NULL, Policy, &Size);
+    RegCloseKey(Key);
+    if (Status == ERROR_SUCCESS && Size % sizeof(*Policy))
+        Status = ERROR_INVALID_DATA;
+    if (Status != ERROR_SUCCESS)
+    {
+        HeapFree(GetProcessHeap(), 0, Policy);
+        return Status == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : Status;
+    }
+
+    for (i = 0; i < Size / sizeof(*Policy); ++i)
+    {
+        if (!Policy[i].Luid || Policy[i].Reserved || Policy[i].ServerCount > LIBERNT_VPN_DNS_MAX_SERVERS)
+        {
+            HeapFree(GetProcessHeap(), 0, Policy);
+            return ERROR_INVALID_DATA;
+        }
+        if (Policy[i].ServerCount)
+            *Forced = TRUE;
+    }
+    *Count = i;
+    *Interfaces = Policy;
+    return ERROR_SUCCESS;
+}
+
+DWORD WINAPI
+DnsIntVpnDnsActive(PBOOL Active)
+{
+    PLIBERNT_VPN_DNS_INTERFACE Interfaces;
+    ULONG Count;
+    DWORD Status;
+
+    if (!Active)
+        return ERROR_INVALID_PARAMETER;
+    Status = ResolverReadVpnPolicy(&Interfaces, &Count, Active);
+    if (Interfaces)
+        HeapFree(GetProcessHeap(), 0, Interfaces);
+    return Status;
+}
+
+static void
+ResolverAddServer(PRESOLVER_CONFIG Config, PIP_ADAPTER_ADDRESSES Adapter,
+                  const SOCKADDR *Address, INT Length)
+{
+    PRESOLVER_SERVER Slot;
+
+    if (!Address || Length < (INT)sizeof(Address->sa_family) || Config->ServerCount == DNS_MAX_SERVERS ||
+        (Address->sa_family != AF_INET && Address->sa_family != AF_INET6) ||
+        Length < (INT)(Address->sa_family == AF_INET ? sizeof(SOCKADDR_IN) : sizeof(SOCKADDR_IN6)) ||
+        Length > (INT)sizeof(SOCKADDR_INET))
+        return;
+
+    Slot = &Config->Servers[Config->ServerCount];
+    RtlZeroMemory(Slot, sizeof(*Slot));
+    RtlCopyMemory(&Slot->Address, Address, Length);
+    if (Slot->Address.si_family == AF_INET6)
+    {
+        Slot->Address.Ipv6.sin6_port = htons(DNS_PORT);
+        if (IN6_IS_ADDR_LINKLOCAL(&Slot->Address.Ipv6.sin6_addr) && !Slot->Address.Ipv6.sin6_scope_id)
+            Slot->Address.Ipv6.sin6_scope_id = Adapter->Ipv6IfIndex;
+    }
+    else
+    {
+        Slot->Address.Ipv4.sin_port = htons(DNS_PORT);
+    }
+
+    if (Config->Scoped)
+    {
+        MIB_IPFORWARD_ROW2 Route;
+        MIB_IPINTERFACE_ROW Interface = {0};
+
+        Interface.InterfaceLuid = Adapter->Luid;
+        Interface.Family = Slot->Address.si_family;
+        if (GetIpInterfaceEntry(&Interface) != NO_ERROR || Interface.WeakHostSend ||
+            GetBestRoute2(&Adapter->Luid, 0, NULL, &Slot->Address, 0, &Route, &Slot->Source) != NO_ERROR ||
+            Route.InterfaceLuid.Value != Adapter->Luid.Value || Route.InterfaceIndex != Interface.InterfaceIndex ||
+            !Route.InterfaceIndex || Slot->Source.si_family != Slot->Address.si_family)
+            return;
+        if (Slot->Source.si_family == AF_INET ? Slot->Source.Ipv4.sin_addr.s_addr == INADDR_ANY
+                                             : IN6_IS_ADDR_UNSPECIFIED(&Slot->Source.Ipv6.sin6_addr))
+            return;
+        Slot->InterfaceIndex = Route.InterfaceIndex;
+    }
+    Slot->Adapter = Config->AdapterCount;
+    Config->ServerCount++;
+    Config->Adapters[Config->AdapterCount].ServerCount++;
+}
+
 static
 DNS_STATUS
-ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name)
+ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name, const LIBERNT_VPN_DNS_INTERFACE *Interfaces,
+                   ULONG InterfaceCount, BOOL Bootstrap, BOOL Forced)
 {
     ULONG Size = 16384, i;
     PIP_ADAPTER_ADDRESSES List, Adapter;
@@ -155,6 +278,7 @@ ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name)
     BOOL SingleLabel = !wcschr(Name, L'.');
 
     RtlZeroMemory(Config, sizeof(*Config));
+    Config->Scoped = Bootstrap || Forced;
 
     for (;;)
     {
@@ -178,12 +302,25 @@ ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name)
         PIP_ADAPTER_DNS_SERVER_ADDRESS Server;
         PIP_ADAPTER_DNS_SUFFIX Suffix;
         PRESOLVER_ADAPTER Entry;
+        const LIBERNT_VPN_DNS_INTERFACE *Policy = NULL;
+        ULONG j;
 
-        if (Adapter->OperStatus != IfOperStatusUp || Adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
-            !Adapter->FirstDnsServerAddress)
+        if (Adapter->OperStatus != IfOperStatusUp || Adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
+            continue;
+        for (j = 0; j < InterfaceCount; ++j)
+        {
+            if (Interfaces[j].Luid == Adapter->Luid.Value)
+            {
+                Policy = &Interfaces[j];
+                break;
+            }
+        }
+        if ((Bootstrap && Policy) || (Forced && (!Policy || !Policy->ServerCount)) ||
+            (!Forced && !Adapter->FirstDnsServerAddress))
             continue;
 
         Entry = &Config->Adapters[Config->AdapterCount];
+        RtlZeroMemory(Entry, sizeof(*Entry));
         Entry->Metric = Adapter->Ipv4Metric;
         if (Adapter->Ipv6Metric && (!Entry->Metric || Adapter->Ipv6Metric < Entry->Metric))
             Entry->Metric = Adapter->Ipv6Metric;
@@ -197,30 +334,15 @@ ResolverLoadConfig(PRESOLVER_CONFIG Config, PCWSTR Name)
         }
 
         Entry->FirstServer = Config->ServerCount;
-        for (Server = Adapter->FirstDnsServerAddress; Server && Config->ServerCount < DNS_MAX_SERVERS; Server = Server->Next)
+        if (Forced)
         {
-            PRESOLVER_SERVER Slot = &Config->Servers[Config->ServerCount];
-            INT Length = Server->Address.iSockaddrLength;
-
-            if (!Server->Address.lpSockaddr || Length > (INT)sizeof(Slot->Address))
-                continue;
-            if (Server->Address.lpSockaddr->sa_family != AF_INET && Server->Address.lpSockaddr->sa_family != AF_INET6)
-                continue;
-            RtlZeroMemory(Slot, sizeof(*Slot));
-            RtlCopyMemory(&Slot->Address, Server->Address.lpSockaddr, Length);
-            if (Slot->Address.si_family == AF_INET6)
-            {
-                Slot->Address.Ipv6.sin6_port = htons(DNS_PORT);
-                if (IN6_IS_ADDR_LINKLOCAL(&Slot->Address.Ipv6.sin6_addr) && !Slot->Address.Ipv6.sin6_scope_id)
-                    Slot->Address.Ipv6.sin6_scope_id = Adapter->Ipv6IfIndex;
-            }
-            else
-            {
-                Slot->Address.Ipv4.sin_port = htons(DNS_PORT);
-            }
-            Slot->Adapter = Config->AdapterCount;
-            Config->ServerCount++;
-            Entry->ServerCount++;
+            for (j = 0; j < Policy->ServerCount && Config->ServerCount < DNS_MAX_SERVERS; ++j)
+                ResolverAddServer(Config, Adapter, (const SOCKADDR *)&Policy->Servers[j], sizeof(Policy->Servers[j]));
+        }
+        else
+        {
+            for (Server = Adapter->FirstDnsServerAddress; Server && Config->ServerCount < DNS_MAX_SERVERS; Server = Server->Next)
+                ResolverAddServer(Config, Adapter, Server->Address.lpSockaddr, Server->Address.iSockaddrLength);
         }
         if (Entry->ServerCount)
             Config->AdapterCount++;
@@ -779,11 +901,32 @@ ResolverReduceSilentServers(PRESOLVER_CONFIG Config)
 }
 
 static
+SOCKET
+ResolverOpenSocket(const RESOLVER_SERVER *Server, INT Type, INT Protocol)
+{
+    USHORT Family = Server->Address.si_family;
+    const SOCKADDR_INET *Source = &Server->Source;
+    SOCKET Socket = socket(Family, Type, Protocol);
+    ULONG Interface = htonl(Server->InterfaceIndex);
+
+    if (Socket == INVALID_SOCKET || !Source->si_family)
+        return Socket;
+    if (bind(Socket, (const SOCKADDR *)Source, ResolverSockaddrLength(Source)) == SOCKET_ERROR ||
+        (Family == AF_INET && Type == SOCK_DGRAM &&
+         setsockopt(Socket, IPPROTO_IP, IP_UNICAST_IF, (const char *)&Interface, sizeof(Interface)) == SOCKET_ERROR))
+    {
+        closesocket(Socket);
+        Socket = INVALID_SOCKET;
+    }
+    return Socket;
+}
+
+static
 BOOL
-ResolverTcpQuery(const SOCKADDR_INET *Server, const UCHAR *Query, INT QueryLength, WORD Id, PCWSTR Name, WORD Type,
+ResolverTcpQuery(const RESOLVER_SERVER *Server, const UCHAR *Query, INT QueryLength, WORD Id, PCWSTR Name, WORD Type,
                  PRESOLVER_REPLY Reply)
 {
-    SOCKET Socket = socket(Server->si_family, SOCK_STREAM, IPPROTO_TCP);
+    SOCKET Socket = ResolverOpenSocket(Server, SOCK_STREAM, IPPROTO_TCP);
     DWORD Timeout = DNS_TCP_TIMEOUT;
     UCHAR *Buffer = NULL;
     UCHAR Prefix[2];
@@ -796,7 +939,7 @@ ResolverTcpQuery(const SOCKADDR_INET *Server, const UCHAR *Query, INT QueryLengt
     setsockopt(Socket, SOL_SOCKET, SO_SNDTIMEO, (PCHAR)&Timeout, sizeof(Timeout));
     Prefix[0] = (UCHAR)(QueryLength >> 8);
     Prefix[1] = (UCHAR)QueryLength;
-    if (connect(Socket, (const SOCKADDR *)Server, ResolverSockaddrLength(Server)) == 0 &&
+    if (connect(Socket, (const SOCKADDR *)&Server->Address, ResolverSockaddrLength(&Server->Address)) == 0 &&
         send(Socket, (PCHAR)Prefix, 2, 0) == 2 && send(Socket, (PCHAR)Query, QueryLength, 0) == QueryLength)
     {
         while (Got < 2 && (n = recv(Socket, (PCHAR)Prefix + Got, 2 - Got, 0)) > 0)
@@ -823,7 +966,7 @@ ResolverTcpQuery(const SOCKADDR_INET *Server, const UCHAR *Query, INT QueryLengt
 
 static
 VOID
-ResolverSendRound(PRESOLVER_CONFIG Config, SOCKET Sockets[2], const UCHAR *Query, INT QueryLength, ULONG Round)
+ResolverSendRound(PRESOLVER_CONFIG Config, const UCHAR *Query, INT QueryLength, ULONG Round)
 {
     ULONG i;
 
@@ -831,7 +974,7 @@ ResolverSendRound(PRESOLVER_CONFIG Config, SOCKET Sockets[2], const UCHAR *Query
     {
         PRESOLVER_SERVER Server = &Config->Servers[i];
         PRESOLVER_ADAPTER Adapter = &Config->Adapters[Server->Adapter];
-        SOCKET Socket = Sockets[Server->Address.si_family == AF_INET6];
+        SOCKET Socket = Server->Socket;
 
         if (Adapter->Negative || Server->Failed || Socket == INVALID_SOCKET)
             continue;
@@ -845,7 +988,7 @@ ResolverSendRound(PRESOLVER_CONFIG Config, SOCKET Sockets[2], const UCHAR *Query
 
 static
 BOOL
-ResolverFailOver(PRESOLVER_CONFIG Config, SOCKET Sockets[2], const UCHAR *Query, INT QueryLength)
+ResolverFailOver(PRESOLVER_CONFIG Config, const UCHAR *Query, INT QueryLength)
 {
     BOOL Pending = FALSE;
     ULONG i;
@@ -853,7 +996,7 @@ ResolverFailOver(PRESOLVER_CONFIG Config, SOCKET Sockets[2], const UCHAR *Query,
     for (i = 0; i < Config->ServerCount; i++)
     {
         PRESOLVER_SERVER Server = &Config->Servers[i];
-        SOCKET Socket = Sockets[Server->Address.si_family == AF_INET6];
+        SOCKET Socket = Server->Socket;
 
         if (Config->Adapters[Server->Adapter].Negative || Server->Failed || Socket == INVALID_SOCKET)
             continue;
@@ -872,13 +1015,13 @@ ResolverFailOver(PRESOLVER_CONFIG Config, SOCKET Sockets[2], const UCHAR *Query,
 
 static
 LONG
-ResolverFindServer(PRESOLVER_CONFIG Config, const SOCKADDR_INET *From)
+ResolverFindServer(PRESOLVER_CONFIG Config, SOCKET Socket, const SOCKADDR_INET *From)
 {
     ULONG i;
 
     for (i = 0; i < Config->ServerCount; i++)
     {
-        if (ResolverSameAddress(&Config->Servers[i].Address, From))
+        if (Config->Servers[i].Socket == Socket && ResolverSameAddress(&Config->Servers[i].Address, From))
             return (LONG)i;
     }
     return -1;
@@ -903,11 +1046,11 @@ DNS_STATUS
 ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
 {
     UCHAR Query[512], Packet[DNS_UDP_SIZE + 256];
-    SOCKET Sockets[2];
-    DNS_STATUS Negative = ERROR_SUCCESS, Failure = ERROR_TIMEOUT;
+    SOCKET Sockets[DNS_MAX_SERVERS];
+    DNS_STATUS Negative = ERROR_SUCCESS, Failure = ERROR_TIMEOUT, Status;
     WORD Id;
     INT QueryLength;
-    ULONG Round, i;
+    ULONG Round, i, SocketCount;
 
     for (i = 0; i < Config->AdapterCount; i++)
         Config->Adapters[i].Negative = FALSE;
@@ -924,14 +1067,31 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
     if (QueryLength < 0)
         return ERROR_INVALID_NAME;
 
-    Sockets[0] = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    Sockets[1] = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+    if (Config->Scoped)
+    {
+        SocketCount = Config->ServerCount;
+        for (i = 0; i < SocketCount; ++i)
+        {
+            PRESOLVER_SERVER Server = &Config->Servers[i];
+
+            Sockets[i] = ResolverOpenSocket(Server, SOCK_DGRAM, IPPROTO_UDP);
+            Server->Socket = Sockets[i];
+        }
+    }
+    else
+    {
+        SocketCount = 2;
+        Sockets[0] = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        Sockets[1] = socket(AF_INET6, SOCK_DGRAM, IPPROTO_UDP);
+        for (i = 0; i < Config->ServerCount; ++i)
+            Config->Servers[i].Socket = Sockets[Config->Servers[i].Address.si_family == AF_INET6];
+    }
 
     for (Round = 0; Round < DNS_RESOLVER_CORE_ATTEMPTS; Round++)
     {
         DWORD Deadline;
 
-        ResolverSendRound(Config, Sockets, Query, QueryLength, Round);
+        ResolverSendRound(Config, Query, QueryLength, Round);
         Deadline = GetTickCount() + DnsResolverCoreAttemptTimeout(Round);
 
         for (;;)
@@ -945,17 +1105,18 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
             if (Remaining <= 0)
                 break;
             FD_ZERO(&Read);
-            if (Sockets[0] != INVALID_SOCKET)
-                FD_SET(Sockets[0], &Read);
-            if (Sockets[1] != INVALID_SOCKET)
-                FD_SET(Sockets[1], &Read);
+            for (i = 0; i < SocketCount; i++)
+            {
+                if (Sockets[i] != INVALID_SOCKET)
+                    FD_SET(Sockets[i], &Read);
+            }
             Wait.tv_sec = Remaining / 1000;
             Wait.tv_usec = (Remaining % 1000) * 1000;
             Ready = select(0, &Read, NULL, NULL, &Wait);
             if (Ready <= 0)
                 break;
 
-            for (i = 0; i < 2; i++)
+            for (i = 0; i < SocketCount; i++)
             {
                 SOCKADDR_INET From;
                 INT FromLength = sizeof(From), Received;
@@ -965,7 +1126,7 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
                 if (Sockets[i] == INVALID_SOCKET || !FD_ISSET(Sockets[i], &Read))
                     continue;
                 Received = recvfrom(Sockets[i], (PCHAR)Packet, sizeof(Packet), 0, (SOCKADDR *)&From, &FromLength);
-                if (Received <= 0 || (Server = ResolverFindServer(Config, &From)) < 0)
+                if (Received <= 0 || (Server = ResolverFindServer(Config, Sockets[i], &From)) < 0)
                     continue;
 
                 ResolverParseReply(Packet, Received, Id, Name, Type, &Reply);
@@ -979,16 +1140,15 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
                     DnsIntFreeRecordList((PDNS_RECORD)Reply.Records);
                     Reply.Records = NULL;
                     Reply.Final = FALSE;
-                    if (!ResolverTcpQuery(&Config->Servers[Server].Address, Query, QueryLength, Id, Name, Type, &Reply))
+                    if (!ResolverTcpQuery(&Config->Servers[Server], Query, QueryLength, Id, Name, Type, &Reply))
                         continue;
                 }
 
                 if (Reply.Final && Reply.Status == ERROR_SUCCESS)
                 {
                     *Result = Reply.Records;
-                    closesocket(Sockets[0]);
-                    closesocket(Sockets[1]);
-                    return ERROR_SUCCESS;
+                    Status = ERROR_SUCCESS;
+                    goto CloseSockets;
                 }
                 if (Reply.Final)
                 {
@@ -997,9 +1157,8 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
                     Config->Adapters[Config->Servers[Server].Adapter].Negative = TRUE;
                     if (ResolverAllNegative(Config))
                     {
-                        closesocket(Sockets[0]);
-                        closesocket(Sockets[1]);
-                        return Negative;
+                        Status = Negative;
+                        goto CloseSockets;
                     }
                 }
                 else if (Reply.Status != ERROR_SUCCESS)
@@ -1007,11 +1166,10 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
                     /* TODO: an error answer changes the server's priority on Windows; here it only moves this query on */
                     Failure = Reply.Status;
                     Config->Servers[Server].Failed = TRUE;
-                    if (!ResolverFailOver(Config, Sockets, Query, QueryLength))
+                    if (!ResolverFailOver(Config, Query, QueryLength))
                     {
-                        closesocket(Sockets[0]);
-                        closesocket(Sockets[1]);
-                        return Negative != ERROR_SUCCESS ? Negative : Failure;
+                        Status = Negative != ERROR_SUCCESS ? Negative : Failure;
+                        goto CloseSockets;
                     }
                 }
             }
@@ -1019,9 +1177,14 @@ ResolverQueryName(PRESOLVER_CONFIG Config, PCWSTR Name, WORD Type, DWORD Options
         ResolverReduceSilentServers(Config);
     }
 
-    closesocket(Sockets[0]);
-    closesocket(Sockets[1]);
-    return Negative != ERROR_SUCCESS ? Negative : Failure;
+    Status = Negative != ERROR_SUCCESS ? Negative : Failure;
+CloseSockets:
+    for (i = 0; i < SocketCount; ++i)
+    {
+        if (Sockets[i] != INVALID_SOCKET)
+            closesocket(Sockets[i]);
+    }
+    return Status;
 }
 
 static
@@ -1188,26 +1351,46 @@ ResolverLlmnrQuery(PCWSTR Name, WORD Type, PDNS_RECORDW *Result)
     return ERROR_INVALID_NAME;
 }
 
-DNS_STATUS
-DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
+static DNS_STATUS
+ResolverResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result,
+                BOOL Bootstrap, PBOOL UsedVpnDns)
 {
     PRESOLVER_CONFIG Config;
+    PLIBERNT_VPN_DNS_INTERFACE Interfaces;
     DNS_STATUS Status, First = ERROR_SUCCESS;
-    ULONG i;
+    BOOL Forced;
+    ULONG InterfaceCount, i;
 
     *Result = NULL;
     if (Options & DNS_QUERY_NO_WIRE_QUERY)
         return DNS_ERROR_RCODE_NAME_ERROR;
 
+    Status = ResolverReadVpnPolicy(&Interfaces, &InterfaceCount, &Forced);
+    if (Status != ERROR_SUCCESS)
+        return Status;
+    if (UsedVpnDns)
+        *UsedVpnDns = Forced;
     ResolverStartWinsock();
     if (Options & DNS_QUERY_MULTICAST_ONLY)
+    {
+        if (Interfaces)
+            HeapFree(GetProcessHeap(), 0, Interfaces);
+        if (Forced || Bootstrap)
+            return DNS_ERROR_NO_DNS_SERVERS;
         return wcschr(Name, L'.') ? ERROR_INVALID_NAME : ResolverLlmnrQuery(Name, Type, Result);
+    }
     Config = RtlAllocateHeap(RtlGetProcessHeap(), 0, sizeof(*Config));
     if (!Config)
+    {
+        if (Interfaces)
+            HeapFree(GetProcessHeap(), 0, Interfaces);
         return ERROR_OUTOFMEMORY;
+    }
 
-    Status = ResolverLoadConfig(Config, Name);
-    if (Status != ERROR_SUCCESS && (Status != DNS_ERROR_NO_DNS_SERVERS || wcschr(Name, L'.')))
+    Status = ResolverLoadConfig(Config, Name, Interfaces, InterfaceCount, Bootstrap, Forced && !Bootstrap);
+    if (Interfaces)
+        HeapFree(GetProcessHeap(), 0, Interfaces);
+    if (Status != ERROR_SUCCESS && (Config->Scoped || Status != DNS_ERROR_NO_DNS_SERVERS || wcschr(Name, L'.')))
     {
         RtlFreeHeap(RtlGetProcessHeap(), 0, Config);
         return Status;
@@ -1227,7 +1410,7 @@ DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
             break;
     }
 
-    if (!wcschr(Name, L'.') && (!Config->CandidateCount || Status != ERROR_SUCCESS))
+    if (!Config->Scoped && !wcschr(Name, L'.') && (!Config->CandidateCount || Status != ERROR_SUCCESS))
     {
         Status = (Options & DNS_QUERY_NO_MULTICAST) ? ERROR_INVALID_NAME : ResolverLlmnrQuery(Name, Type, Result);
         if (Status != ERROR_SUCCESS && First == ERROR_SUCCESS)
@@ -1236,4 +1419,66 @@ DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result)
 
     RtlFreeHeap(RtlGetProcessHeap(), 0, Config);
     return Status == ERROR_SUCCESS ? Status : First;
+}
+
+DNS_STATUS
+DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result, PBOOL UsedVpnDns)
+{
+    return ResolverResolve(Name, Type, Options, Result, FALSE, UsedVpnDns);
+}
+
+DWORD WINAPI
+DnsIntResolveVpnEndpoint(PCWSTR Name, PSOCKADDR_INET Address)
+{
+    static const WORD Types[] = {DNS_TYPE_A, DNS_TYPE_AAAA};
+    struct
+    {
+        TOKEN_USER User;
+        BYTE Sid[SECURITY_MAX_SID_SIZE];
+    } TokenInfo;
+    HANDLE Token;
+    BOOL Allowed;
+    DWORD Size, Status = DNS_INFO_NO_RECORDS;
+    ULONG i;
+
+    if (!Address || !Name || !*Name)
+        return ERROR_INVALID_PARAMETER;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &Token))
+        return GetLastError();
+    Allowed = GetTokenInformation(Token, TokenUser, &TokenInfo, sizeof(TokenInfo), &Size) &&
+              IsWellKnownSid(TokenInfo.User.User.Sid, WinLocalSystemSid);
+    CloseHandle(Token);
+    if (!Allowed)
+        return ERROR_ACCESS_DENIED;
+
+    RtlZeroMemory(Address, sizeof(*Address));
+    for (i = 0; i < ARRAYSIZE(Types); ++i)
+    {
+        PDNS_RECORDW Records, Record;
+
+        Status = ResolverResolve(Name, Types[i], DNS_QUERY_NO_MULTICAST, &Records, TRUE, NULL);
+        if (Status != ERROR_SUCCESS)
+            continue;
+        for (Record = Records; Record; Record = Record->pNext)
+        {
+            if (Record->wType != Types[i] || Record->Flags.S.Section != DnsSectionAnswer)
+                continue;
+            if (Types[i] == DNS_TYPE_A)
+            {
+                Address->Ipv4.sin_family = AF_INET;
+                Address->Ipv4.sin_addr.s_addr = Record->Data.A.IpAddress;
+            }
+            else
+            {
+                Address->Ipv6.sin6_family = AF_INET6;
+                RtlCopyMemory(&Address->Ipv6.sin6_addr, &Record->Data.AAAA.Ip6Address, sizeof(IN6_ADDR));
+            }
+            break;
+        }
+        DnsIntFreeRecordList((PDNS_RECORD)Records);
+        if (Address->si_family)
+            return ERROR_SUCCESS;
+        Status = DNS_INFO_NO_RECORDS;
+    }
+    return Status;
 }

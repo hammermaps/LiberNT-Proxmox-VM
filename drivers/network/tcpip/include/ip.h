@@ -135,6 +135,7 @@ typedef struct _LLIP_BIND_INFO {
     PUCHAR Address;               /* Pointer to interface address */
     UINT  AddressLength;          /* Length of address in bytes */
     LL_TRANSMIT_ROUTINE Transmit; /* Transmit function for this interface */
+    BOOLEAN RawIp;
 } LLIP_BIND_INFO, *PLLIP_BIND_INFO;
 
 typedef struct _SEND_RECV_STATS {
@@ -161,6 +162,7 @@ typedef struct _IP_INTERFACE {
     BOOLEAN EntityRegistered;     /* Interface is visible through TDI entities */
     BOOLEAN RundownStarted;       /* New interface references are blocked */
     PVOID Context;                /* Pointer to link layer context information */
+    BOOLEAN RawIp;
     UINT  HeaderSize;             /* Size of link level header */
     UINT  MinFrameSize;           /* Minimum frame size in bytes */
     UINT  MTU;                    /* Maximum transmission unit */

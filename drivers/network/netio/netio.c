@@ -41,6 +41,7 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 #include <ntifs.h>
 #include <netiodef.h>
 #include <ws2def.h>
+#include <ws2ipdef.h>
 #include <wsk.h>
 #include <ndis.h>
 
@@ -62,6 +63,11 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 VOID NetioInitializeRouteNotifications(VOID);
 
 #define TAG_NETIO 'OIEN'
+#define UDP_RECEIVE_CAPACITY (MAXUSHORT - 8)
+#define UDP_IPV4_PAYLOAD_MAX (UDP_RECEIVE_CAPACITY - 20)
+
+C_ASSERT(sizeof(TDI_CMSGHDR) == sizeof(WSACMSGHDR));
+C_ASSERT(TDI_CMSG_SPACE(sizeof(IN_PKTINFO)) == WSA_CMSG_SPACE(sizeof(IN_PKTINFO)));
 
 #ifndef TAG_AFD_TDI_CONNECTION_INFORMATION
 #define TAG_AFD_TDI_CONNECTION_INFORMATION 'cTfA'
@@ -77,9 +83,20 @@ VOID NetioInitializeRouteNotifications(VOID);
 // #define FUNCTION_TRACE DPRINT1("%s() ...\n", __FUNCTION__)
 #define FUNCTION_TRACE do { } while (0)
 
+typedef struct _NETIO_WSK_CLIENT
+{
+    EX_RUNDOWN_REF References;
+    KSPIN_LOCK ControlLock;
+    ULONG Captures;
+    ULONG StaticEventMask;
+    BOOLEAN SocketCreated;
+    BOOLEAN Deregistering;
+} NETIO_WSK_CLIENT, *PNETIO_WSK_CLIENT;
+
 typedef struct _WSK_SOCKET_INTERNAL
 {
     WSK_SOCKET Socket;
+    PNETIO_WSK_CLIENT Client;
 
     ADDRESS_FAMILY family;      /* AF_INET or AF_INET6 */
     USHORT type;                /* SOCK_DGRAM, SOCK_STREAM, ... */
@@ -91,6 +108,16 @@ typedef struct _WSK_SOCKET_INTERNAL
     struct sockaddr LocalAddress;
     PFILE_OBJECT LocalAddressFile;
     HANDLE LocalAddressHandle;
+    KMUTEX UdpBindLock;
+    ULONG RecvPktInfo;
+    PFN_WSK_RECEIVE_FROM_EVENT ReceiveFromEvent;
+    KEVENT StopUdpReceive;
+    HANDLE UdpReceiveThread;
+    EX_RUNDOWN_REF UdpSends;
+    KSPIN_LOCK UdpIndicationsLock;
+    LIST_ENTRY UdpIndications;
+    WORK_QUEUE_ITEM CloseWorkItem;
+    PIRP CloseIrp;
 
     struct sockaddr RemoteAddress;      /* Remember latest remote connection */
     PFILE_OBJECT RemoteAddressFile;
@@ -104,6 +131,7 @@ typedef struct _WSK_SOCKET_INTERNAL
     /* Incoming connection callback function */
     const WSK_CLIENT_LISTEN_DISPATCH *ListenDispatch;
     UINT CallbackMask;
+    ULONG StaticEventMask;
 
     UINT Flags;                    /* SO_REUSEADDR, ... see ws2def.h */
     LONG RefCount;                 /* See ReferenceSocket/DereferenceSocket */
@@ -121,12 +149,7 @@ typedef struct _WSK_SOCKET_INTERNAL
      */
     struct _WSK_SOCKET_INTERNAL *ListenSocket;
 
-    /* DereferenceSocket() only works at PASSIVE_LEVEL. If > PASSIVE_LEVEL,
-     * it will put the socket on this list and wake the putsockets
-     * thread.
-     */
-    struct _WSK_SOCKET_INTERNAL *NextSocketToDereference;
-    ULONG NumSocketDereferences;
+    WORK_QUEUE_ITEM DestroyWorkItem;
 } WSK_SOCKET_INTERNAL, *PWSK_SOCKET_INTERNAL;
 
 typedef struct _NETIO_CONTEXT
@@ -159,6 +182,20 @@ void SocketShutdown(_In_ PWSK_SOCKET_INTERNAL Socket)
     NTSTATUS status;
 
     FUNCTION_TRACE;
+
+    if (Socket->type == SOCK_DGRAM)
+        KeSetEvent(&Socket->StopUdpReceive, IO_NO_INCREMENT, FALSE);
+
+    if (Socket->UdpReceiveThread)
+    {
+        NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+        ZwWaitForSingleObject(Socket->UdpReceiveThread, FALSE, NULL);
+        ZwClose(Socket->UdpReceiveThread);
+        Socket->UdpReceiveThread = NULL;
+    }
+
+    if (Socket->type == SOCK_DGRAM)
+        ExWaitForRundownProtectionRelease(&Socket->UdpSends);
 
     if (Socket->ListenSocket != NULL)
     {
@@ -206,10 +243,15 @@ void SocketShutdown(_In_ PWSK_SOCKET_INTERNAL Socket)
     }
 }
 
-static void
-SocketDestroy(_In_ PWSK_SOCKET_INTERNAL Socket)
+static VOID NTAPI
+SocketDestroy(_In_ PVOID Context)
 {
+    PWSK_SOCKET_INTERNAL Socket = Context;
+
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    NT_ASSERT(Socket->RefCount == 0);
     SocketShutdown(Socket);
+    NT_ASSERT(Socket->type != SOCK_DGRAM || IsListEmpty(&Socket->UdpIndications));
 
     /* Especially listen sockets must keep the LocalAddressFile
      * open when being closed and there are still accepted sockets
@@ -229,120 +271,27 @@ SocketDestroy(_In_ PWSK_SOCKET_INTERNAL Socket)
         ZwClose(Socket->LocalAddressHandle);
         Socket->LocalAddressHandle = NULL;
     }
+    if (Socket->Client)
+        ExReleaseRundownProtection(&Socket->Client->References);
     ExFreePoolWithTag(Socket, TAG_NETIO);
-}
-
-static void
-DereferenceSocketSynchronous(_In_ PWSK_SOCKET_INTERNAL Socket)
-{
-    if (InterlockedDecrement(&Socket->RefCount) == 0)
-    {
-        SocketDestroy(Socket);
-    }
-}
-
-static PWSK_SOCKET_INTERNAL SocketsToDereference = NULL;
-static KSPIN_LOCK SocketsToDereferenceListLock = 0;
-static volatile BOOLEAN DereferenceSocketsThreadShouldRun = FALSE;
-static KEVENT DereferenceSocketsEvent;
-static HANDLE DereferenceSocketsThreadHandle;
-
-static VOID NTAPI DereferenceSocketsThread(_In_opt_ void *p)
-{
-    NTSTATUS status;
-    PWSK_SOCKET_INTERNAL SocketToDereference;
-    KIRQL OldIrql;
-    ULONG NumSocketDereferences;
-
-    FUNCTION_TRACE;
-
-    while (DereferenceSocketsThreadShouldRun)
-    {
-        status = KeWaitForSingleObject(&DereferenceSocketsEvent, Executive, KernelMode, FALSE, NULL);
-        if (!NT_SUCCESS(status))
-        {
-            DPRINT1("KeWaitForSingleObject failed with status 0x%08x!\n", status);
-        }
-
-        KeAcquireSpinLock(&SocketsToDereferenceListLock, &OldIrql);
-        while (SocketsToDereference != NULL)
-        {
-            SocketToDereference = SocketsToDereference;
-            SocketsToDereference = SocketToDereference->NextSocketToDereference;
-            NumSocketDereferences = SocketToDereference->NumSocketDereferences;
-
-            while (NumSocketDereferences > 0)
-            {
-                SocketToDereference->NumSocketDereferences--;
-                NumSocketDereferences = SocketToDereference->NumSocketDereferences;
-
-                KeReleaseSpinLock(&SocketsToDereferenceListLock, OldIrql);
-                DereferenceSocketSynchronous(SocketToDereference);
-                KeAcquireSpinLock(&SocketsToDereferenceListLock, &OldIrql);
-            }
-        }
-        KeReleaseSpinLock(&SocketsToDereferenceListLock, OldIrql);
-    }
-
-    PsTerminateSystemThread(STATUS_SUCCESS);
-}
-
-static NTSTATUS StartSocketDereferenceThread(void)
-{
-    NTSTATUS status;
-
-    KeInitializeSpinLock(&SocketsToDereferenceListLock);
-    KeInitializeEvent(&DereferenceSocketsEvent, SynchronizationEvent, FALSE);
-    DereferenceSocketsThreadShouldRun = TRUE;
-
-    status = PsCreateSystemThread(&DereferenceSocketsThreadHandle, THREAD_ALL_ACCESS, NULL, NULL, NULL, DereferenceSocketsThread, NULL);
-    if (!NT_SUCCESS(status))
-    {
-        DPRINT1("Could not start put sockets thread, status is %x\n", status);
-    }
-    return status;
-}
-
-static void StopSocketDereferenceThread(void)
-{
-    DereferenceSocketsThreadShouldRun = FALSE;
-    KeSetEvent(&DereferenceSocketsEvent, IO_NO_INCREMENT, FALSE);
-
-    /* eventually it will terminate, no need to wait for that. */
 }
 
 static void
 DereferenceSocket(_In_ PWSK_SOCKET_INTERNAL Socket)
 {
-    KIRQL OldIrql;
+    LONG References = InterlockedDecrement(&Socket->RefCount);
 
-    FUNCTION_TRACE;
-
-    /* We are doing calls like ZwClose, TdiDisassociateAddressFile, ...
-       which require IRQL to be PASSIVE_LEVEL. So if we get here
-       when IRQL is greater than PASSIVE_LEVEL, defer the DereferenceSocket()
-       to a separate thread. */
-
-    if (KeGetCurrentIrql() > PASSIVE_LEVEL)
-    {
-        KeAcquireSpinLock(&SocketsToDereferenceListLock, &OldIrql);
-        if (Socket->NumSocketDereferences == 0)
-        {
-            Socket->NextSocketToDereference = SocketsToDereference;
-            SocketsToDereference = Socket;
-            Socket->NumSocketDereferences = 1;
-        }
-        else
-        {
-            Socket->NumSocketDereferences++;
-        }
-        KeReleaseSpinLock(&SocketsToDereferenceListLock, OldIrql);
-
-        KeSetEvent(&DereferenceSocketsEvent, IO_NO_INCREMENT, FALSE);
-
+    NT_ASSERT(References >= 0);
+    if (References != 0)
         return;
+
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL)
+        SocketDestroy(Socket);
+    else
+    {
+        ExInitializeWorkItem(&Socket->DestroyWorkItem, SocketDestroy, Socket);
+        ExQueueWorkItem(&Socket->DestroyWorkItem, DelayedWorkQueue);
     }
-    DereferenceSocketSynchronous(Socket);
 }
 
 NTSTATUS
@@ -490,8 +439,8 @@ static void QueueListening(_In_ PWSK_SOCKET_INTERNAL ListenSocket)
     KeSetEvent(&ListenSocket->StartListenEvent, IO_NO_INCREMENT, FALSE);
 }
 
-static NTSTATUS QueryAcceptedLocalAddress(
-    _In_ PWSK_SOCKET_INTERNAL AcceptSocket,
+static NTSTATUS QueryLocalAddress(
+    _In_ PFILE_OBJECT FileObject,
     _Out_ PSOCKADDR_IN LocalAddress)
 {
     ULONG BufferSize =
@@ -529,7 +478,7 @@ static NTSTATUS QueryAcceptedLocalAddress(
         return Status;
     }
 
-    Status = TdiQueryInformation(AcceptSocket->ConnectionFile, TDI_QUERY_ADDRESS_INFO, Mdl);
+    Status = TdiQueryInformation(FileObject, TDI_QUERY_ADDRESS_INFO, Mdl);
     if (!NT_SUCCESS(Status))
     {
         ExFreePoolWithTag(AddressInfo, TAG_NETIO);
@@ -568,7 +517,7 @@ static VOID NTAPI ListenEventWorker(_In_ PVOID Context)
     BOOLEAN Accepted = FALSE;
     NTSTATUS Status;
 
-    Status = QueryAcceptedLocalAddress(AcceptSocket, &ListenContext->LocalAddress);
+    Status = QueryLocalAddress(AcceptSocket->ConnectionFile, &ListenContext->LocalAddress);
     if (!NT_SUCCESS(Status))
     {
         DPRINT1("QueryAcceptedLocalAddress failed with status 0x%08x\n", Status);
@@ -782,6 +731,230 @@ static VOID NTAPI RequeueListenThread(_In_ PVOID p)
     PsTerminateSystemThread(STATUS_SUCCESS);
 }
 
+typedef union _UDP_CONTROL_BUFFER
+{
+    WSACMSGHDR Header;
+    UCHAR Bytes[WSA_CMSG_SPACE(sizeof(IN_PKTINFO))];
+} UDP_CONTROL_BUFFER;
+
+typedef struct _UDP_INDICATION
+{
+    WSK_DATAGRAM_INDICATION Public;
+    LIST_ENTRY Entry;
+    LONG References;
+    PMDL Mdl;
+    SOCKADDR_IN Remote;
+    UDP_CONTROL_BUFFER Control;
+    UCHAR Data[ANYSIZE_ARRAY];
+} UDP_INDICATION;
+
+typedef struct _UDP_RECEIVER
+{
+    PWSK_SOCKET_INTERNAL Socket;
+    PDEVICE_OBJECT Device;
+    PIRP Irp;
+    PMDL Mdl;
+    UCHAR Data[UDP_RECEIVE_CAPACITY];
+} UDP_RECEIVER;
+
+static VOID
+DereferenceUdpIndication(_In_ UDP_INDICATION *Indication)
+{
+    LONG References = InterlockedDecrement(&Indication->References);
+
+    NT_ASSERT(References >= 0);
+    if (!References)
+    {
+        IoFreeMdl(Indication->Mdl);
+        ExFreePoolWithTag(Indication, TAG_NETIO);
+    }
+}
+
+static UDP_INDICATION *
+RemoveUdpIndication(_In_ PWSK_SOCKET_INTERNAL Socket, _In_ const WSK_DATAGRAM_INDICATION *Public)
+{
+    KIRQL OldIrql;
+    UDP_INDICATION *Result = NULL;
+
+    KeAcquireSpinLock(&Socket->UdpIndicationsLock, &OldIrql);
+    for (PLIST_ENTRY Entry = Socket->UdpIndications.Flink; Entry != &Socket->UdpIndications; Entry = Entry->Flink)
+    {
+        UDP_INDICATION *Indication = CONTAINING_RECORD(Entry, UDP_INDICATION, Entry);
+
+        if (&Indication->Public == Public)
+        {
+            RemoveEntryList(Entry);
+            Result = Indication;
+            break;
+        }
+    }
+    KeReleaseSpinLock(&Socket->UdpIndicationsLock, OldIrql);
+    return Result;
+}
+
+static VOID
+IndicateUdpDatagram(_In_ const UDP_RECEIVER *Receiver, _In_ const TA_IP_ADDRESS *Remote,
+                    _In_ const UDP_CONTROL_BUFFER *Control, ULONG ControlLength, ULONG Length)
+{
+    PWSK_SOCKET_INTERNAL Socket = Receiver->Socket;
+    UDP_INDICATION *Indication;
+    KIRQL OldIrql;
+    NTSTATUS Status;
+
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    if (Length > UDP_RECEIVE_CAPACITY || ControlLength > sizeof(Control->Bytes) ||
+        Remote->TAAddressCount != 1 || Remote->Address[0].AddressType != TDI_ADDRESS_TYPE_IP ||
+        Remote->Address[0].AddressLength != sizeof(TDI_ADDRESS_IP))
+        return;
+
+    Indication = ExAllocatePoolZero(NonPagedPoolNx, FIELD_OFFSET(UDP_INDICATION, Data) + max(Length, 1),
+                                     TAG_NETIO);
+    if (!Indication)
+        return;
+    Indication->Mdl = IoAllocateMdl(Indication->Data, max(Length, 1), FALSE, FALSE, NULL);
+    if (!Indication->Mdl)
+    {
+        ExFreePoolWithTag(Indication, TAG_NETIO);
+        return;
+    }
+    MmBuildMdlForNonPagedPool(Indication->Mdl);
+    RtlCopyMemory(Indication->Data, Receiver->Data, Length);
+    Indication->Remote.sin_family = AF_INET;
+    Indication->Remote.sin_port = Remote->Address[0].Address[0].sin_port;
+    Indication->Remote.sin_addr.s_addr = Remote->Address[0].Address[0].in_addr;
+    Indication->Public.RemoteAddress = (PSOCKADDR)&Indication->Remote;
+    Indication->Public.Buffer.Mdl = Indication->Mdl;
+    Indication->Public.Buffer.Length = Length;
+    if (ControlLength)
+    {
+        RtlCopyMemory(Indication->Control.Bytes, Control->Bytes, ControlLength);
+        Indication->Public.ControlInfo = &Indication->Control.Header;
+        Indication->Public.ControlInfoLength = ControlLength;
+    }
+
+    Indication->References = 2;
+    KeAcquireSpinLock(&Socket->UdpIndicationsLock, &OldIrql);
+    InsertTailList(&Socket->UdpIndications, &Indication->Entry);
+    KeReleaseSpinLock(&Socket->UdpIndicationsLock, OldIrql);
+    Status = Socket->ReceiveFromEvent(Socket->user_context, 0, &Indication->Public);
+    if (Status != STATUS_PENDING && RemoveUdpIndication(Socket, &Indication->Public))
+        DereferenceUdpIndication(Indication);
+    DereferenceUdpIndication(Indication);
+}
+
+static VOID NTAPI
+UdpReceiveWorker(_In_ PVOID Context)
+{
+    UDP_RECEIVER *Receiver = Context;
+    PWSK_SOCKET_INTERNAL Socket = Receiver->Socket;
+    TA_IP_ADDRESS Remote;
+    UDP_CONTROL_BUFFER Control;
+    TDI_CONNECTION_INFORMATION Filter = {0};
+    TDI_CONNECTION_INFORMATION Reply;
+    KEVENT Done;
+    PVOID Events[] = { &Socket->StopUdpReceive, &Done };
+    PIRP Irp = Receiver->Irp;
+    NTSTATUS Status;
+
+    KeInitializeEvent(&Done, NotificationEvent, FALSE);
+    while (!KeReadStateEvent(&Socket->StopUdpReceive))
+    {
+        RtlZeroMemory(&Remote, sizeof(Remote));
+        RtlZeroMemory(&Control, sizeof(Control));
+        RtlZeroMemory(&Reply, sizeof(Reply));
+        Reply.RemoteAddress = &Remote;
+        Reply.RemoteAddressLength = sizeof(Remote);
+        Reply.Options = Control.Bytes;
+        Reply.OptionsLength = sizeof(Control.Bytes);
+        KeClearEvent(&Done);
+        IoReuseIrp(Irp, STATUS_PENDING);
+        Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+        TdiBuildReceiveDatagram(Irp, Receiver->Device, Socket->LocalAddressFile, CompletionFireEvent,
+                                &Done, Receiver->Mdl, sizeof(Receiver->Data), &Filter, &Reply, TDI_RECEIVE_NORMAL);
+        IoCallDriver(Receiver->Device, Irp);
+
+        Status = KeWaitForMultipleObjects(RTL_NUMBER_OF(Events), Events, WaitAny, Executive,
+                                          KernelMode, FALSE, NULL, NULL);
+        if (Status == STATUS_WAIT_0)
+        {
+            if (!KeReadStateEvent(&Done))
+                IoCancelIrp(Irp);
+            KeWaitForSingleObject(&Done, Executive, KernelMode, FALSE, NULL);
+            break;
+        }
+        NT_ASSERT(Status == STATUS_WAIT_1);
+        Status = Irp->IoStatus.Status;
+        if (Status == STATUS_SUCCESS)
+        {
+            if (Irp->IoStatus.Information <= sizeof(Receiver->Data))
+                IndicateUdpDatagram(Receiver, &Remote, &Control, Reply.OptionsLength, (ULONG)Irp->IoStatus.Information);
+        }
+        else if (Status != STATUS_BUFFER_OVERFLOW && Status != STATUS_PORT_UNREACHABLE)
+        {
+            if (!KeReadStateEvent(&Socket->StopUdpReceive))
+                Socket->ReceiveFromEvent(Socket->user_context, 0, NULL);
+            break;
+        }
+    }
+    IoFreeIrp(Receiver->Irp);
+    IoFreeMdl(Receiver->Mdl);
+    ExFreePoolWithTag(Receiver, TAG_NETIO);
+    PsTerminateSystemThread(STATUS_SUCCESS);
+}
+
+static NTSTATUS
+StartUdpReceiver(_Inout_ PWSK_SOCKET_INTERNAL Socket)
+{
+    OBJECT_ATTRIBUTES Attributes;
+    UDP_RECEIVER *Receiver;
+    NTSTATUS Status = STATUS_INSUFFICIENT_RESOURCES;
+
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    NT_ASSERT(Socket->LocalAddressFile && Socket->ReceiveFromEvent && !Socket->UdpReceiveThread);
+    Receiver = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*Receiver), TAG_NETIO);
+    if (!Receiver)
+        return Status;
+    Receiver->Socket = Socket;
+    Receiver->Device = IoGetRelatedDeviceObject(Socket->LocalAddressFile);
+    Receiver->Irp = IoAllocateIrp(Receiver->Device->StackSize, FALSE);
+    Receiver->Mdl = IoAllocateMdl(Receiver->Data, sizeof(Receiver->Data), FALSE, FALSE, NULL);
+    if (Receiver->Irp && Receiver->Mdl)
+    {
+        MmBuildMdlForNonPagedPool(Receiver->Mdl);
+        InitializeObjectAttributes(&Attributes, NULL, OBJ_KERNEL_HANDLE, NULL, NULL);
+        Status = PsCreateSystemThread(&Socket->UdpReceiveThread, SYNCHRONIZE, &Attributes, NULL, NULL,
+                                      UdpReceiveWorker, Receiver);
+        if (NT_SUCCESS(Status))
+            return Status;
+    }
+    if (Receiver->Irp)
+        IoFreeIrp(Receiver->Irp);
+    if (Receiver->Mdl)
+        IoFreeMdl(Receiver->Mdl);
+    ExFreePoolWithTag(Receiver, TAG_NETIO);
+    return Status;
+}
+
+static NTSTATUS
+SetUdpPacketInfo(_Inout_ PWSK_SOCKET_INTERNAL Socket, ULONG Enable)
+{
+    NTSTATUS Status = STATUS_SUCCESS;
+
+    if (Socket->type != SOCK_DGRAM || Socket->family != AF_INET)
+        return STATUS_NOT_SUPPORTED;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        return STATUS_INVALID_DEVICE_STATE;
+
+    KeWaitForSingleObject(&Socket->UdpBindLock, Executive, KernelMode, FALSE, NULL);
+    if (Socket->LocalAddressFile)
+        Status = TdiSetInformationEx(Socket->LocalAddressFile, CL_TL_ENTITY, 0, INFO_CLASS_PROTOCOL,
+                                     INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_IP_PKTINFO, &Enable, sizeof(Enable));
+    if (NT_SUCCESS(Status))
+        Socket->RecvPktInfo = Enable;
+    KeReleaseMutex(&Socket->UdpBindLock, FALSE);
+    return Status;
+}
+
 static NTSTATUS WSKAPI
 WskControlSocket(
     _In_ PWSK_SOCKET SocketParam,
@@ -805,13 +978,29 @@ WskControlSocket(
         status = STATUS_INVALID_PARAMETER;
         goto err_out;
     }
-    IoSetNextIrpStackLocation(Irp);
+    if (Irp)
+        IoSetNextIrpStackLocation(Irp);
 
     switch (RequestType)
     {
         case WskSetOption:
             switch (Level)
             {
+                case IPPROTO_IP:
+                    if (ControlCode == IP_PKTINFO)
+                    {
+                        ULONG Enable;
+
+                        if (!InputBuffer || InputSize != sizeof(Enable))
+                        {
+                            status = STATUS_INVALID_PARAMETER;
+                            break;
+                        }
+                        RtlCopyMemory(&Enable, InputBuffer, sizeof(Enable));
+                        status = SetUdpPacketInfo(Socket, Enable != 0);
+                    }
+                    break;
+
                 case SOL_SOCKET:
                     switch (ControlCode)
                     {
@@ -856,15 +1045,20 @@ WskControlSocket(
                             }
                             PWSK_EVENT_CALLBACK_CONTROL Control = (WSK_EVENT_CALLBACK_CONTROL *)InputBuffer;
 
+                            if (Control->EventMask & Socket->StaticEventMask)
+                            {
+                                status = STATUS_INVALID_PARAMETER;
+                                break;
+                            }
                             if (((Socket->CallbackMask & WSK_EVENT_ACCEPT) == 0) &&
                                 ((Control->EventMask & WSK_EVENT_ACCEPT) == WSK_EVENT_ACCEPT))
                             {
-                                Socket->CallbackMask = Control->EventMask;
+                                Socket->CallbackMask = Socket->StaticEventMask | Control->EventMask;
                                 QueueListening(Socket);
                             }
                             else
                             {
-                                Socket->CallbackMask = Control->EventMask;
+                                Socket->CallbackMask = Socket->StaticEventMask | Control->EventMask;
                             }
 
                             status = STATUS_SUCCESS;
@@ -886,10 +1080,26 @@ WskControlSocket(
     }
 
 err_out:
-    Irp->IoStatus.Status = status;
-    IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+    if (Irp)
+    {
+        Irp->IoStatus.Status = status;
+        IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+        return STATUS_PENDING;
+    }
+    return status;
+}
 
-    return STATUS_PENDING;
+static VOID NTAPI
+CloseUdpSocketWorker(_In_ PVOID Context)
+{
+    PWSK_SOCKET_INTERNAL Socket = Context;
+    PIRP Irp = Socket->CloseIrp;
+
+    SocketShutdown(Socket);
+    DereferenceSocket(Socket);
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
 }
 
 static NTSTATUS WSKAPI
@@ -899,6 +1109,16 @@ WskCloseSocket(_In_ PWSK_SOCKET SocketParam, _Inout_ PIRP Irp)
     PWSK_SOCKET_INTERNAL Socket = CONTAINING_RECORD(SocketParam, WSK_SOCKET_INTERNAL, Socket);
 
     IoSetNextIrpStackLocation(Irp);
+
+    if (Socket->type == SOCK_DGRAM)
+    {
+        Socket->CloseIrp = Irp;
+        IoMarkIrpPending(Irp);
+        KeSetEvent(&Socket->StopUdpReceive, IO_NO_INCREMENT, FALSE);
+        ExInitializeWorkItem(&Socket->CloseWorkItem, CloseUdpSocketWorker, Socket);
+        ExQueueWorkItem(&Socket->CloseWorkItem, CriticalWorkQueue);
+        return STATUS_PENDING;
+    }
 
     /* There might be a reference from (for example) a pending
      * receive. Shutdown the socket here explicitly. We expect
@@ -970,12 +1190,23 @@ WskBind(_In_ PWSK_SOCKET SocketParam, _In_ PSOCKADDR LocalAddress, _Reserved_ UL
 {
     NTSTATUS status;
     PWSK_SOCKET_INTERNAL Socket = CONTAINING_RECORD(SocketParam, WSK_SOCKET_INTERNAL, Socket);
-
-    PTRANSPORT_ADDRESS ta = TdiTransportAddressFromSocketAddress(LocalAddress);
+    BOOLEAN Udp = Socket->type == SOCK_DGRAM, Locked = FALSE;
+    PTRANSPORT_ADDRESS ta;
 
     FUNCTION_TRACE;
     IoSetNextIrpStackLocation(Irp);
 
+    if (Udp)
+    {
+        if (KeGetCurrentIrql() != PASSIVE_LEVEL)
+        {
+            status = STATUS_INVALID_DEVICE_STATE;
+            goto err_out;
+        }
+        KeWaitForSingleObject(&Socket->UdpBindLock, Executive, KernelMode, FALSE, NULL);
+        Locked = TRUE;
+    }
+    ta = TdiTransportAddressFromSocketAddress(LocalAddress);
     if (ta == NULL)
     {
         status = STATUS_INSUFFICIENT_RESOURCES;
@@ -993,9 +1224,28 @@ WskBind(_In_ PWSK_SOCKET SocketParam, _In_ PSOCKADDR LocalAddress, _Reserved_ UL
 
     ExFreePoolWithTag(ta, TAG_NETIO);
     if (NT_SUCCESS(status))
+    {
         memcpy(&Socket->LocalAddress, LocalAddress, sizeof(Socket->LocalAddress));
+        if (Udp && Socket->RecvPktInfo)
+            status = TdiSetInformationEx(Socket->LocalAddressFile, CL_TL_ENTITY, 0, INFO_CLASS_PROTOCOL,
+                                         INFO_TYPE_ADDRESS_OBJECT, AO_OPTION_IP_PKTINFO,
+                                         &Socket->RecvPktInfo, sizeof(Socket->RecvPktInfo));
+        if (NT_SUCCESS(status) && Socket->ReceiveFromEvent)
+            status = StartUdpReceiver(Socket);
+        if (!NT_SUCCESS(status))
+        {
+            ObDereferenceObject(Socket->LocalAddressFile);
+            ZwClose(Socket->LocalAddressHandle);
+            Socket->LocalAddressFile = NULL;
+            Socket->LocalAddressHandle = NULL;
+        }
+        if (Socket->StaticEventMask & WSK_EVENT_ACCEPT)
+            QueueListening(Socket);
+    }
 
 err_out:
+    if (Locked)
+        KeReleaseMutex(&Socket->UdpBindLock, FALSE);
     Irp->IoStatus.Status = status;
     IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
 
@@ -1008,80 +1258,226 @@ enum direction
     DIR_RECEIVE
 };
 
-static NTSTATUS WSKAPI
-WskSendTo(
-    _In_ PWSK_SOCKET SocketParam,
-    _In_ PWSK_BUF Buffer,
-    _Reserved_ ULONG Flags,
-    _In_opt_ PSOCKADDR RemoteAddress,
-    _In_ ULONG ControlInfoLength,
-    _In_reads_bytes_opt_(ControlInfoLength) PCMSGHDR ControlInfo,
-    _Inout_ PIRP Irp)
+typedef struct _UDP_SEND
 {
-    PIRP tdiIrp = NULL;
-    PWSK_SOCKET_INTERNAL Socket = CONTAINING_RECORD(SocketParam, WSK_SOCKET_INTERNAL, Socket);
-    PTDI_CONNECTION_INFORMATION TargetConnectionInfo;
-    NTSTATUS status;
-    void *BufferData;
-    PNETIO_CONTEXT NetioContext;
+    PWSK_SOCKET_INTERNAL Socket;
+    PIRP Irp;
+    WORK_QUEUE_ITEM Work;
+    WSK_BUF_LIST Buffers;
+    TA_IP_ADDRESS Remote;
+    ULONG ControlLength;
+    WSACMSGHDR Control[ANYSIZE_ARRAY];
+} UDP_SEND;
 
-    FUNCTION_TRACE;
+static NTSTATUS
+CopyUdpPayload(_In_ const WSK_BUF *Buffer, _Out_writes_bytes_(Buffer->Length) UCHAR *Data)
+{
+    SIZE_T Remaining = Buffer->Length;
+    ULONG Offset = Buffer->Offset;
+
+    for (PMDL Current = Buffer->Mdl; Current && Remaining; Current = Current->Next)
+    {
+        ULONG Available = MmGetMdlByteCount(Current);
+        SIZE_T Count;
+        const UCHAR *Address;
+
+        if (Offset >= Available)
+        {
+            Offset -= Available;
+            continue;
+        }
+        Count = min(Remaining, Available - Offset);
+        Address = MmGetSystemAddressForMdlSafe(Current, NormalPagePriority | MdlMappingNoExecute);
+        if (!Address)
+            return STATUS_INSUFFICIENT_RESOURCES;
+        RtlCopyMemory(Data, Address + Offset, Count);
+        Data += Count;
+        Remaining -= Count;
+        Offset = 0;
+    }
+    return Remaining ? STATUS_INVALID_BUFFER_SIZE : STATUS_SUCCESS;
+}
+
+static NTSTATUS
+SendUdpDatagram(_In_ const UDP_SEND *Send, _In_ const WSK_BUF *Buffer, _In_ PFILE_OBJECT AddressFile,
+                _In_ PDEVICE_OBJECT Device, _Inout_ PIRP Irp, _Out_ PULONG_PTR Sent)
+{
+    UCHAR *Data = NULL;
+    PMDL Mdl = NULL;
+    KEVENT Done;
+    PVOID Events[] = { &Send->Socket->StopUdpReceive, &Done };
+    TDI_CONNECTION_INFORMATION Target = {0};
+    NTSTATUS Status = STATUS_INSUFFICIENT_RESOURCES;
+
+    *Sent = 0;
+    if (Buffer->Length > UDP_IPV4_PAYLOAD_MAX)
+        return STATUS_INVALID_BUFFER_SIZE;
+    if (Buffer->Length)
+    {
+        Data = ExAllocatePoolUninitialized(NonPagedPoolNx, Buffer->Length, TAG_NETIO);
+        if (!Data)
+            return Status;
+        Status = CopyUdpPayload(Buffer, Data);
+        if (!NT_SUCCESS(Status))
+            goto Exit;
+        Mdl = IoAllocateMdl(Data, (ULONG)Buffer->Length, FALSE, FALSE, NULL);
+        if (!Mdl)
+        {
+            Status = STATUS_INSUFFICIENT_RESOURCES;
+            goto Exit;
+        }
+        MmBuildMdlForNonPagedPool(Mdl);
+    }
+
+    Target.RemoteAddress = (PVOID)&Send->Remote;
+    Target.RemoteAddressLength = sizeof(Send->Remote);
+    Target.Options = Send->ControlLength ? (PVOID)Send->Control : NULL;
+    Target.OptionsLength = Send->ControlLength;
+    KeInitializeEvent(&Done, NotificationEvent, FALSE);
+    IoReuseIrp(Irp, STATUS_PENDING);
+    Irp->Tail.Overlay.Thread = PsGetCurrentThread();
+    TdiBuildSendDatagram(Irp, Device, AddressFile, CompletionFireEvent, &Done, Mdl, (ULONG)Buffer->Length, &Target);
+    IoCallDriver(Device, Irp);
+    Status = KeWaitForMultipleObjects(RTL_NUMBER_OF(Events), Events, WaitAny, Executive,
+                                      KernelMode, FALSE, NULL, NULL);
+    if (Status == STATUS_WAIT_0)
+    {
+        if (!KeReadStateEvent(&Done))
+            IoCancelIrp(Irp);
+        KeWaitForSingleObject(&Done, Executive, KernelMode, FALSE, NULL);
+    }
+    else
+        NT_ASSERT(Status == STATUS_WAIT_1);
+    Status = Irp->IoStatus.Status;
+    if (NT_SUCCESS(Status))
+        *Sent = Irp->IoStatus.Information;
+
+Exit:
+    if (Mdl)
+        IoFreeMdl(Mdl);
+    if (Data)
+        ExFreePoolWithTag(Data, TAG_NETIO);
+    return Status;
+}
+
+static VOID NTAPI
+UdpSendWorker(_In_ PVOID Context)
+{
+    UDP_SEND *Send = Context;
+    PWSK_SOCKET_INTERNAL Socket = Send->Socket;
+    PFILE_OBJECT AddressFile;
+    PDEVICE_OBJECT Device;
+    PIRP TransportIrp;
+    ULONG_PTR Total = 0;
+    NTSTATUS Status = STATUS_INVALID_DEVICE_STATE;
+
+    KeWaitForSingleObject(&Socket->UdpBindLock, Executive, KernelMode, FALSE, NULL);
+    AddressFile = Socket->LocalAddressFile;
+    KeReleaseMutex(&Socket->UdpBindLock, FALSE);
+    if (!AddressFile)
+        goto Exit;
+    Device = IoGetRelatedDeviceObject(AddressFile);
+    TransportIrp = IoAllocateIrp(Device->StackSize, FALSE);
+    if (!TransportIrp)
+    {
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Exit;
+    }
+    for (const WSK_BUF_LIST *Item = &Send->Buffers; Item; Item = Item->Next)
+    {
+        ULONG_PTR Sent;
+
+        if (KeReadStateEvent(&Socket->StopUdpReceive) || Send->Irp->Cancel)
+        {
+            Status = STATUS_CANCELLED;
+            break;
+        }
+        Status = SendUdpDatagram(Send, &Item->Buffer, AddressFile, Device, TransportIrp, &Sent);
+        if (!NT_SUCCESS(Status))
+            break;
+        if (Sent > MAXULONG_PTR - Total)
+        {
+            Status = STATUS_INTEGER_OVERFLOW;
+            break;
+        }
+        Total += Sent;
+    }
+    IoFreeIrp(TransportIrp);
+
+Exit:
+    Send->Irp->IoStatus.Status = Status;
+    Send->Irp->IoStatus.Information = Total;
+    IoCompleteRequest(Send->Irp, IO_NETWORK_INCREMENT);
+    ExFreePoolWithTag(Send, TAG_NETIO);
+    ExReleaseRundownProtection(&Socket->UdpSends);
+}
+
+static NTSTATUS
+QueueUdpSend(_In_ PWSK_SOCKET_INTERNAL Socket, _In_ const WSK_BUF_LIST *Buffers, ULONG Flags,
+             _In_opt_ const SOCKADDR *RemoteAddress, ULONG ControlLength, _In_opt_ const WSACMSGHDR *Control,
+             _Inout_ PIRP Irp)
+{
+    const SOCKADDR_IN *Address = (const SOCKADDR_IN *)RemoteAddress;
+    UDP_SEND *Send;
+    NTSTATUS Status = STATUS_INVALID_PARAMETER;
 
     IoSetNextIrpStackLocation(Irp);
+    if (Flags || !Buffers || !Address || Address->sin_family != AF_INET ||
+        ControlLength > MAXUSHORT || (ControlLength && !Control))
+        goto Exit;
 
-    status = STATUS_INSUFFICIENT_RESOURCES;
-    NetioContext = ExAllocatePoolUninitialized(NonPagedPool, sizeof(*NetioContext), TAG_NETIO);
-    if (NetioContext == NULL)
+    Send = ExAllocatePoolZero(NonPagedPoolNx, FIELD_OFFSET(UDP_SEND, Control) + ControlLength, TAG_NETIO);
+    if (!Send)
     {
-        goto err_out;
+        Status = STATUS_INSUFFICIENT_RESOURCES;
+        goto Exit;
     }
-    NetioContext->socket = Socket;
-    NetioContext->UserIrp = Irp;
-
-    TargetConnectionInfo = TdiConnectionInfoFromSocketAddress(RemoteAddress);
-    if (TargetConnectionInfo == NULL)
+    if (!ExAcquireRundownProtection(&Socket->UdpSends))
     {
-        goto err_out_free_nc;
+        ExFreePoolWithTag(Send, TAG_NETIO);
+        Status = STATUS_FILE_FORCED_CLOSED;
+        goto Exit;
     }
-    NetioContext->TargetConnectionInfo = TargetConnectionInfo;
-    NetioContext->PeerAddrRet = NULL;
-
-    BufferData = MmGetSystemAddressForMdlSafe(Buffer->Mdl, NormalPagePriority);
-    if (BufferData == NULL)
-    {
-        DPRINT1("Error mapping MDL\n");
-        goto err_out_free_nc_and_tci;
-    }
-
+    Send->Socket = Socket;
+    Send->Irp = Irp;
+    Send->Buffers = *Buffers;
+    Send->Remote.TAAddressCount = 1;
+    Send->Remote.Address[0].AddressType = TDI_ADDRESS_TYPE_IP;
+    Send->Remote.Address[0].AddressLength = sizeof(TDI_ADDRESS_IP);
+    Send->Remote.Address[0].Address[0].sin_port = Address->sin_port;
+    Send->Remote.Address[0].Address[0].in_addr = Address->sin_addr.s_addr;
+    Send->ControlLength = ControlLength;
+    if (ControlLength)
+        RtlCopyMemory(Send->Control, Control, ControlLength);
     IoMarkIrpPending(Irp);
-    ReferenceSocket(Socket);
-
-    /* This will create a tdiIrp */
-    status = TdiSendDatagram(&tdiIrp, Socket->LocalAddressFile, ((char *)BufferData) + Buffer->Offset,
-                        Buffer->Length, TargetConnectionInfo, NetioComplete, NetioContext);
-
-    /* If allocating tdiIrp fails we get here.
-     * Call the IoCompletion of the application's Irp so this Irp
-     * gets freed.
-     */
-    if (!NT_SUCCESS(status))
-    {
-        DereferenceSocket(Socket);
-        goto err_out_free_nc_and_tci;	/* caller has to clean up mdl mapping */
-    }
+    ExInitializeWorkItem(&Send->Work, UdpSendWorker, Send);
+    ExQueueWorkItem(&Send->Work, DelayedWorkQueue);
     return STATUS_PENDING;
 
-err_out_free_nc_and_tci:
-    ExFreePoolWithTag(TargetConnectionInfo, TAG_AFD_TDI_CONNECTION_INFORMATION);
-
-err_out_free_nc:
-    ExFreePoolWithTag(NetioContext, TAG_NETIO);
-
-err_out:
-    Irp->IoStatus.Status = status;
+Exit:
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
     IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+    return Status;
+}
 
-    return status;
+static NTSTATUS WSKAPI
+WskSendTo(PWSK_SOCKET SocketParam, PWSK_BUF Buffer, ULONG Flags, PSOCKADDR RemoteAddress,
+          ULONG ControlLength, PCMSGHDR Control, PIRP Irp)
+{
+    PWSK_SOCKET_INTERNAL Socket = CONTAINING_RECORD(SocketParam, WSK_SOCKET_INTERNAL, Socket);
+    WSK_BUF_LIST List = { NULL, *Buffer };
+
+    return QueueUdpSend(Socket, &List, Flags, RemoteAddress, ControlLength, Control, Irp);
+}
+
+static NTSTATUS WSKAPI
+WskSendMessages(PWSK_SOCKET SocketParam, PWSK_BUF_LIST Buffers, ULONG Flags, PSOCKADDR RemoteAddress,
+                ULONG ControlLength, PCMSGHDR Control, PIRP Irp)
+{
+    PWSK_SOCKET_INTERNAL Socket = CONTAINING_RECORD(SocketParam, WSK_SOCKET_INTERNAL, Socket);
+
+    return QueueUdpSend(Socket, Buffers, Flags, RemoteAddress, ControlLength, Control, Irp);
 }
 
 static NTSTATUS WSKAPI
@@ -1108,11 +1504,20 @@ WskReceiveFrom(
 static NTSTATUS WSKAPI
 WskReleaseUdp(_In_ PWSK_SOCKET SocketParam, _In_ PWSK_DATAGRAM_INDICATION DatagramIndication)
 {
-    FUNCTION_TRACE;
+    PWSK_SOCKET_INTERNAL Socket = CONTAINING_RECORD(SocketParam, WSK_SOCKET_INTERNAL, Socket);
 
-    UNIMPLEMENTED;
+    if (!DatagramIndication)
+        return STATUS_INVALID_PARAMETER;
+    do
+    {
+        UDP_INDICATION *Indication = RemoveUdpIndication(Socket, DatagramIndication);
 
-    return STATUS_NOT_IMPLEMENTED;
+        if (!Indication)
+            return STATUS_INVALID_PARAMETER;
+        DatagramIndication = Indication->Public.Next;
+        DereferenceUdpIndication(Indication);
+    } while (DatagramIndication);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS WSKAPI
@@ -1128,15 +1533,26 @@ WskReleaseTcp(_In_ PWSK_SOCKET SocketParam, _In_ PWSK_DATA_INDICATION DataIndica
 static NTSTATUS WSKAPI
 WskGetLocalAddress(_In_ PWSK_SOCKET SocketParam, _Out_ PSOCKADDR LocalAddress, _Inout_ PIRP Irp)
 {
-    FUNCTION_TRACE;
+    PWSK_SOCKET_INTERNAL Socket = CONTAINING_RECORD(SocketParam, WSK_SOCKET_INTERNAL, Socket);
+    NTSTATUS Status = STATUS_INVALID_DEVICE_STATE;
+    BOOLEAN Udp = Socket->type == SOCK_DGRAM;
 
-    UNIMPLEMENTED;
-    if (Irp != NULL)
+    if (KeGetCurrentIrql() == PASSIVE_LEVEL)
     {
-        Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
-        IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+        if (Udp)
+            KeWaitForSingleObject(&Socket->UdpBindLock, Executive, KernelMode, FALSE, NULL);
+        if (Socket->LocalAddressFile)
+            Status = QueryLocalAddress(Socket->LocalAddressFile, (PSOCKADDR_IN)LocalAddress);
+        else if (Socket->ConnectionFile)
+            Status = QueryLocalAddress(Socket->ConnectionFile, (PSOCKADDR_IN)LocalAddress);
+        if (Udp)
+            KeReleaseMutex(&Socket->UdpBindLock, FALSE);
     }
-    return STATUS_NOT_IMPLEMENTED;
+    IoSetNextIrpStackLocation(Irp);
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+    return Status;
 }
 
 static NTSTATUS WSKAPI
@@ -1195,15 +1611,88 @@ WskControlClient(
     _Out_writes_bytes_opt_(OutputSize) PVOID OutputBuffer,
     _Out_opt_ SIZE_T * OutputSizeReturned, _Inout_opt_ PIRP Irp)
 {
-    FUNCTION_TRACE;
+    PNETIO_WSK_CLIENT State = Client;
+    NTSTATUS Status;
 
-    UNIMPLEMENTED;
-    if (Irp != NULL)
+    NT_ASSERT(KeGetCurrentIrql() <= DISPATCH_LEVEL);
+    if (Irp)
     {
-        Irp->IoStatus.Status = STATUS_NOT_IMPLEMENTED;
+        Status = (ControlCode == WSK_TRANSPORT_LIST_QUERY || ControlCode == WSK_SET_STATIC_EVENT_CALLBACKS ||
+                  ControlCode == WSK_TDI_BEHAVIOR) ? STATUS_INVALID_PARAMETER : STATUS_NOT_IMPLEMENTED;
+        Irp->IoStatus.Status = Status;
+        Irp->IoStatus.Information = 0;
         IoCompleteRequest(Irp, IO_NETWORK_INCREMENT);
+        return Status;
     }
-    return STATUS_NOT_IMPLEMENTED;
+
+    if (!State)
+        return STATUS_INVALID_PARAMETER;
+
+    switch (ControlCode)
+    {
+        case WSK_TRANSPORT_LIST_QUERY:
+        {
+            WSK_TRANSPORT Transports[2] = {0};
+
+            if (InputSize || InputBuffer || !OutputSizeReturned || (OutputSize && !OutputBuffer))
+                return STATUS_INVALID_PARAMETER;
+            *OutputSizeReturned = sizeof(Transports);
+            if (OutputSize < sizeof(Transports))
+                return STATUS_BUFFER_OVERFLOW;
+
+            Transports[0].Version = Transports[1].Version = 2;
+            Transports[0].AddressFamily = Transports[1].AddressFamily = AF_INET;
+            Transports[0].SocketType = SOCK_STREAM;
+            Transports[0].Protocol = IPPROTO_TCP;
+            Transports[0].ProviderId = NPI_MS_TCP_MODULEID.Guid;
+            Transports[1].SocketType = SOCK_DGRAM;
+            Transports[1].Protocol = IPPROTO_UDP;
+            Transports[1].ProviderId = NPI_MS_UDP_MODULEID.Guid;
+            RtlCopyMemory(OutputBuffer, Transports, sizeof(Transports));
+            return STATUS_SUCCESS;
+        }
+
+        case WSK_SET_STATIC_EVENT_CALLBACKS:
+        case WSK_TDI_BEHAVIOR:
+        {
+            ULONG Mask = 0;
+            KIRQL OldIrql;
+
+            if (OutputSize || OutputBuffer || OutputSizeReturned || !InputBuffer)
+                return STATUS_INVALID_PARAMETER;
+            if (ControlCode == WSK_SET_STATIC_EVENT_CALLBACKS)
+            {
+                const WSK_EVENT_CALLBACK_CONTROL *Control = InputBuffer;
+
+                if (InputSize != sizeof(*Control) || !Control->NpiId ||
+                    !IsEqualGUID(Control->NpiId, &NPI_WSK_INTERFACE_ID) ||
+                    (Control->EventMask & WSK_EVENT_DISABLE))
+                {
+                    return STATUS_INVALID_PARAMETER;
+                }
+                Mask = Control->EventMask;
+                if (Mask & ~(WSK_EVENT_ACCEPT | WSK_EVENT_RECEIVE_FROM))
+                    return STATUS_NOT_SUPPORTED;
+            }
+            else if (InputSize != sizeof(ULONG) || (*(const ULONG *)InputBuffer & ~WSK_TDI_BEHAVIOR_BYPASS_TDI))
+            {
+                return STATUS_INVALID_PARAMETER;
+            }
+
+            KeAcquireSpinLock(&State->ControlLock, &OldIrql);
+            Status = STATUS_INVALID_DEVICE_STATE;
+            if (!State->SocketCreated)
+            {
+                State->StaticEventMask |= Mask;
+                Status = STATUS_SUCCESS;
+            }
+            KeReleaseSpinLock(&State->ControlLock, OldIrql);
+            return Status;
+        }
+
+        default:
+            return STATUS_NOT_IMPLEMENTED;
+    }
 }
 
 static WSK_PROVIDER_DATAGRAM_DISPATCH UdpDispatch = {
@@ -1214,6 +1703,7 @@ static WSK_PROVIDER_DATAGRAM_DISPATCH UdpDispatch = {
     .WskReceiveFrom = WskReceiveFrom,
     .WskRelease = WskReleaseUdp,
     .WskGetLocalAddress = WskGetLocalAddress,
+    .WskSendMessages = WskSendMessages,
 };
 
 /* Connection oriented routines (TCP/IP) */
@@ -1478,6 +1968,7 @@ WskSocket(
     _Inout_ PIRP Irp)
 {
     PWSK_SOCKET_INTERNAL Socket;
+    PNETIO_WSK_CLIENT State = Client;
     NTSTATUS status;
 
     FUNCTION_TRACE;
@@ -1552,6 +2043,11 @@ WskSocket(
         case SOCK_DGRAM:
             Socket->Socket.Dispatch = &UdpDispatch;
             RtlInitUnicodeString(&Socket->TdiName, L"\\Device\\Udp");
+            KeInitializeMutex(&Socket->UdpBindLock, 0);
+            KeInitializeEvent(&Socket->StopUdpReceive, NotificationEvent, FALSE);
+            ExInitializeRundownProtection(&Socket->UdpSends);
+            KeInitializeSpinLock(&Socket->UdpIndicationsLock);
+            InitializeListHead(&Socket->UdpIndications);
             break;
         case SOCK_STREAM:
             Socket->Socket.Dispatch = &TcpDispatch;
@@ -1601,6 +2097,28 @@ WskSocket(
             goto err_out;
     }
 
+    if (State)
+    {
+        KIRQL OldIrql;
+
+        if (!ExAcquireRundownProtection(&State->References))
+        {
+            DereferenceSocket(Socket);
+            status = STATUS_DEVICE_NOT_READY;
+            goto err_out;
+        }
+        Socket->Client = State;
+        KeAcquireSpinLock(&State->ControlLock, &OldIrql);
+        if (Flags == WSK_FLAG_DATAGRAM_SOCKET &&
+            (State->StaticEventMask & WSK_EVENT_RECEIVE_FROM) && Dispatch)
+            Socket->ReceiveFromEvent = ((const WSK_CLIENT_DATAGRAM_DISPATCH *)Dispatch)->WskReceiveFromEvent;
+        State->SocketCreated = TRUE;
+        if (Flags == WSK_FLAG_LISTEN_SOCKET && Socket->ListenDispatch && Socket->ListenDispatch->WskAcceptEvent)
+            Socket->StaticEventMask = State->StaticEventMask & WSK_EVENT_ACCEPT;
+        Socket->CallbackMask = Socket->StaticEventMask;
+        KeReleaseSpinLock(&State->ControlLock, OldIrql);
+    }
+
     Irp->IoStatus.Information = (ULONG_PTR)Socket;
     status = STATUS_SUCCESS;
 
@@ -1612,7 +2130,7 @@ err_out:
 }
 
 static WSK_PROVIDER_DISPATCH provider_dispatch = {
-    .Version = 0,
+    .Version = MAKE_WSK_VERSION(1, 0),
     .Reserved = 0,
     .WskSocket = WskSocket,
     .WskSocketConnect = WskSocketConnect,
@@ -1625,10 +2143,17 @@ static WSK_PROVIDER_DISPATCH provider_dispatch = {
 NTSTATUS WSKAPI
 WskRegister(_In_ PWSK_CLIENT_NPI client_npi, _Out_ PWSK_REGISTRATION reg)
 {
-    FUNCTION_TRACE;
+    PNETIO_WSK_CLIENT State;
 
+    if (!client_npi || !client_npi->Dispatch || !reg)
+        return STATUS_INVALID_PARAMETER;
+    State = ExAllocatePoolZero(NonPagedPoolNx, sizeof(*State), TAG_NETIO);
+    if (!State)
+        return STATUS_INSUFFICIENT_RESOURCES;
+    ExInitializeRundownProtection(&State->References);
+    KeInitializeSpinLock(&State->ControlLock);
     reg->ReservedRegistrationState = 0;
-    reg->ReservedRegistrationContext = NULL;
+    reg->ReservedRegistrationContext = State;
     KeInitializeSpinLock(&reg->ReservedRegistrationLock);
 
     return STATUS_SUCCESS;
@@ -1637,29 +2162,70 @@ WskRegister(_In_ PWSK_CLIENT_NPI client_npi, _Out_ PWSK_REGISTRATION reg)
 NTSTATUS WSKAPI
 WskCaptureProviderNPI(_In_ PWSK_REGISTRATION reg, _In_ ULONG wait, _Out_ PWSK_PROVIDER_NPI npi)
 {
-    FUNCTION_TRACE;
+    PNETIO_WSK_CLIENT State;
+    KIRQL OldIrql;
 
-    npi->Client = NULL;
+    UNREFERENCED_PARAMETER(wait);
+    if (!reg || !npi)
+        return STATUS_INVALID_PARAMETER;
+    KeAcquireSpinLock(&reg->ReservedRegistrationLock, &OldIrql);
+    State = reg->ReservedRegistrationContext;
+    if (!State || State->Deregistering || State->Captures == MAXULONG ||
+        !ExAcquireRundownProtection(&State->References))
+    {
+        KeReleaseSpinLock(&reg->ReservedRegistrationLock, OldIrql);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    State->Captures++;
+    KeReleaseSpinLock(&reg->ReservedRegistrationLock, OldIrql);
+    npi->Client = State;
     npi->Dispatch = &provider_dispatch;
-
-    return StartSocketDereferenceThread();
+    return STATUS_SUCCESS;
 }
 
 VOID WSKAPI
 WskReleaseProviderNPI(_In_ PWSK_REGISTRATION reg)
 {
-    FUNCTION_TRACE;
+    PNETIO_WSK_CLIENT State;
+    KIRQL OldIrql;
 
-    StopSocketDereferenceThread();
+    KeAcquireSpinLock(&reg->ReservedRegistrationLock, &OldIrql);
+    State = reg->ReservedRegistrationContext;
+    NT_ASSERT(State && State->Captures);
+    if (State && State->Captures)
+    {
+        State->Captures--;
+        KeReleaseSpinLock(&reg->ReservedRegistrationLock, OldIrql);
+        ExReleaseRundownProtection(&State->References);
+        return;
+    }
+    KeReleaseSpinLock(&reg->ReservedRegistrationLock, OldIrql);
 }
 
 VOID WSKAPI
 WskDeregister(_In_ PWSK_REGISTRATION reg)
 {
-    FUNCTION_TRACE;
+    PNETIO_WSK_CLIENT State;
+    KIRQL OldIrql;
 
-    reg->ReservedRegistrationState = 0;
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    KeAcquireSpinLock(&reg->ReservedRegistrationLock, &OldIrql);
+    State = reg->ReservedRegistrationContext;
+    NT_ASSERT(State && !State->Deregistering);
+    if (!State || State->Deregistering)
+    {
+        KeReleaseSpinLock(&reg->ReservedRegistrationLock, OldIrql);
+        return;
+    }
+    State->Deregistering = TRUE;
+    KeReleaseSpinLock(&reg->ReservedRegistrationLock, OldIrql);
+
+    ExWaitForRundownProtectionRelease(&State->References);
+    KeAcquireSpinLock(&reg->ReservedRegistrationLock, &OldIrql);
+    NT_ASSERT(State->Captures == 0);
     reg->ReservedRegistrationContext = NULL;
+    KeReleaseSpinLock(&reg->ReservedRegistrationLock, OldIrql);
+    ExFreePoolWithTag(State, TAG_NETIO);
 }
 
 NTSTATUS

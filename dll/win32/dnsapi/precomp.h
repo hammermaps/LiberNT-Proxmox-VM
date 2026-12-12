@@ -140,7 +140,7 @@ static inline LPSTR dns_strdup_ua( const char *src )
 
 DNS_STATUS DnsIntTranslateAdnsToDNS_STATUS(int Status);
 void DnsIntFreeRecordList(PDNS_RECORD ToFree);
-DNS_STATUS DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result);
+DNS_STATUS DnsIntResolve(LPCWSTR Name, WORD Type, DWORD Options, PDNS_RECORDW *Result, PBOOL UsedVpnDns);
 WCHAR *xstrsave(const WCHAR *str);
 
 #endif /* _DNSAPI_H */

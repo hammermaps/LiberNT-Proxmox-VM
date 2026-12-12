@@ -254,6 +254,7 @@ static VOID
 HaltEx(NDIS_HANDLE MiniportAdapterContext, NDIS_HALT_ACTION HaltAction)
 {
     WG_DEVICE *Wg = (WG_DEVICE *)MiniportAdapterContext;
+    IoctlDeactivate(Wg);
     NsiDeactivate(Wg);
     MuAcquirePushLockExclusive(&Wg->DeviceUpdateLock);
     Wg->IncomingPort = 0;
@@ -416,10 +417,16 @@ InitializeEx(
     PNDIS_MINIPORT_INIT_PARAMETERS MiniportInitParameters)
 {
     NTSTATUS Status;
+    DEVICE_OBJECT *FunctionalDevice = NULL;
+    NdisMGetDeviceProperty(MiniportAdapterHandle, NULL, &FunctionalDevice, NULL, NULL, NULL);
+    if (!FunctionalDevice || FunctionalDevice->DeviceType != FILE_DEVICE_PHYSICAL_NETCARD)
+        return NDIS_STATUS_FAILURE;
+
     WG_DEVICE *Wg = MemAllocateAndZero(sizeof(*Wg));
     if (!Wg)
         return NDIS_STATUS_RESOURCES;
     Wg->MiniportAdapterHandle = MiniportAdapterHandle;
+    Wg->FunctionalDevice = FunctionalDevice;
     Wg->InterfaceIndex = MiniportInitParameters->IfIndex;
     Wg->InterfaceLuid = MiniportInitParameters->NetLuid;
     LogRingInit(&Wg->Log);
@@ -498,6 +505,7 @@ InitializeEx(
         goto cleanupNsi;
 
     LogInfo(Wg, "Interface created");
+    IoctlActivate(Wg);
 
     return NDIS_STATUS_SUCCESS;
 

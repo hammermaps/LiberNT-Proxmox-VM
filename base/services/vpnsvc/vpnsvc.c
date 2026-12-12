@@ -5,6 +5,7 @@
  * COPYRIGHT:   Copyright 2026 LiberNT contributors
  */
 
+#include <winsock2.h>
 #include <windows.h>
 #include <sddl.h>
 #include <wincrypt.h>
@@ -12,6 +13,7 @@
 #include <strsafe.h>
 #include <wtsapi32.h>
 #include <libernt/vpnmanager.h>
+#include <libernt/vpndns.h>
 #include "vpnsvc_policy.h"
 
 #define VPN_REGISTRY_PATH L"SYSTEM\\CurrentControlSet\\Services\\LiberntVpnSvc\\Profiles"
@@ -967,6 +969,8 @@ static VOID WINAPI
 VpnServiceMain(DWORD ArgumentCount, LPWSTR *Arguments)
 {
     HANDLE PipeThread;
+    HKEY DnsPolicy;
+    DWORD Error;
 
     UNREFERENCED_PARAMETER(ArgumentCount);
     UNREFERENCED_PARAMETER(Arguments);
@@ -974,6 +978,20 @@ VpnServiceMain(DWORD ArgumentCount, LPWSTR *Arguments)
     if (!ServiceStatusHandle)
         return;
     VpnReportStatus(SERVICE_START_PENDING, NO_ERROR, VPN_STOP_WAIT_HINT);
+    Error = RegCreateKeyExW(HKEY_LOCAL_MACHINE, LIBERNT_VPN_DNS_KEY, 0, NULL,
+                            REG_OPTION_VOLATILE, KEY_SET_VALUE, NULL, &DnsPolicy, NULL);
+    if (Error == ERROR_SUCCESS)
+    {
+        Error = RegDeleteValueW(DnsPolicy, LIBERNT_VPN_DNS_VALUE);
+        RegCloseKey(DnsPolicy);
+        if (Error == ERROR_FILE_NOT_FOUND)
+            Error = ERROR_SUCCESS;
+    }
+    if (Error != ERROR_SUCCESS)
+    {
+        VpnReportStatus(SERVICE_STOPPED, Error, 0);
+        return;
+    }
     StopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!StopEvent)
     {
@@ -983,7 +1001,7 @@ VpnServiceMain(DWORD ArgumentCount, LPWSTR *Arguments)
     PipeThread = CreateThread(NULL, 0, VpnPipeThreadRoutine, NULL, 0, NULL);
     if (!PipeThread)
     {
-        DWORD Error = GetLastError();
+        Error = GetLastError();
         CloseHandle(StopEvent);
         VpnReportStatus(SERVICE_STOPPED, Error, 0);
         return;

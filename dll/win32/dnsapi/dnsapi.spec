@@ -188,4 +188,7 @@
 @ stub NetInfo_ResetServerPriorities
 @ stub QueryDirectEx
 @ stdcall Query_Main(wstr long long ptr)
+@ stdcall DnsIntVpnDnsActive(ptr)
+@ stdcall DnsIntResolveVpnEndpoint(wstr ptr)
+@ stdcall DnsIntQueryWithPolicy(wstr long long ptr ptr)
 @ stub Reg_ReadGlobalsEx

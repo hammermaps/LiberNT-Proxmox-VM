@@ -11,14 +11,18 @@
 #include <winbase.h>
 #include <winreg.h>
 #include <cfgmgr32.h>
+#include <devpkey.h>
+#include <devguid.h>
 #include <swdevice.h>
 #include <stdio.h>
 
 #define TEST_ENUMERATOR L"LiberNTSwDevTest"
 #define TEST_INSTANCE   L"Inst0001"
 #define CHILD_INSTANCE  L"Child0001"
+#define PROPERTY_INSTANCE L"Property0001"
 #define TEST_DEVICE_ID  L"SWD\\" TEST_ENUMERATOR L"\\" TEST_INSTANCE
 #define CHILD_DEVICE_ID L"SWD\\" TEST_ENUMERATOR L"\\" CHILD_INSTANCE
+#define PROPERTY_DEVICE_ID L"SWD\\" TEST_ENUMERATOR L"\\" PROPERTY_INSTANCE
 
 static const WCHAR TestHardwareIds[] = L"LiberNTSwDevTestHw1\0LiberNTSwDevTestHw2\0";
 static const WCHAR TestCompatibleIds[] = L"LiberNTSwDevTestCompat\0";
@@ -268,6 +272,97 @@ TestLifetime(PCREATE_RESULT Result)
     ok(WaitForPresence(TEST_DEVICE_ID, FALSE), "Handle device still present after close\n");
 }
 
+static VOID
+TestProperties(PCREATE_RESULT Result)
+{
+    static const WCHAR FriendlyName[] = L"LiberNT software device property test";
+    static const WCHAR ClassGuidText[] = L"{4D36E972-E325-11CE-BFC1-08002BE10318}";
+    DEVPROPKEY Key = DEVPKEY_Device_FriendlyName;
+    DEVPROPERTY Properties[] = {
+        { { DEVPKEY_Device_FriendlyName, DEVPROP_STORE_SYSTEM }, DEVPROP_TYPE_STRING,
+          sizeof(FriendlyName), (PVOID)FriendlyName },
+        { { DEVPKEY_Device_ClassGuid, DEVPROP_STORE_SYSTEM }, DEVPROP_TYPE_GUID,
+          sizeof(GUID_DEVCLASS_NET), (PVOID)&GUID_DEVCLASS_NET }
+    };
+    SW_DEVICE_CREATE_INFO Info;
+    DEVINST DevInst;
+    WCHAR Buffer[ARRAYSIZE(FriendlyName)];
+    WCHAR ClassGuidBuffer[ARRAYSIZE(ClassGuidText)];
+    GUID ClassGuid;
+    DEVPROPTYPE Type = 0;
+    ULONG Size = sizeof(Buffer);
+    HSWDEVICE Device = NULL;
+    HRESULT hr;
+    CONFIGRET cr;
+
+    InitCreateInfo(&Info, PROPERTY_INSTANCE);
+    ResetEvent(Result->Event);
+    Result->Calls = 0;
+    Result->Result = E_PENDING;
+    hr = SwDeviceCreate(TEST_ENUMERATOR, L"HTREE\\ROOT\\0", &Info, ARRAYSIZE(Properties), Properties,
+                        CreateCallback, Result, &Device);
+    ok(hr == S_OK, "SwDeviceCreate with a property: 0x%08lx\n", hr);
+    if (FAILED(hr))
+        return;
+    ok(WaitForSingleObject(Result->Event, INFINITE) == WAIT_OBJECT_0, "property create callback failed\n");
+    ok(Result->Result == S_OK, "property create result: 0x%08lx\n", Result->Result);
+    cr = LocateDevice(Result->InstanceId, CM_LOCATE_DEVNODE_NORMAL, &DevInst);
+    ok(cr == CR_SUCCESS, "CM_Locate_DevNodeW for property device: %lu\n", cr);
+    if (cr == CR_SUCCESS)
+    {
+        cr = CM_Get_DevNode_PropertyW(DevInst, &Key, &Type, (PBYTE)Buffer, &Size, 0);
+        ok(cr == CR_SUCCESS, "CM_Get_DevNode_PropertyW: %lu\n", cr);
+        ok(Type == DEVPROP_TYPE_STRING, "property type 0x%08lx\n", Type);
+        ok(!wcscmp(Buffer, FriendlyName), "property value '%ls'\n", Buffer);
+        Type = 0;
+        Size = sizeof(ClassGuid);
+        cr = CM_Get_DevNode_PropertyW(DevInst, &DEVPKEY_Device_ClassGuid, &Type,
+                                      (PBYTE)&ClassGuid, &Size, 0);
+        ok(cr == CR_SUCCESS, "CM_Get_DevNode_PropertyW(ClassGuid): %lu\n", cr);
+        ok(Type == DEVPROP_TYPE_GUID, "ClassGuid property type 0x%08lx\n", Type);
+        ok(IsEqualGUID(&ClassGuid, &GUID_DEVCLASS_NET), "ClassGuid property value is incorrect\n");
+        ZeroMemory(ClassGuidBuffer, sizeof(ClassGuidBuffer));
+        Size = sizeof(ClassGuidBuffer);
+        Type = 0;
+        cr = CM_Get_DevNode_Registry_PropertyW(DevInst, CM_DRP_CLASSGUID, &Type,
+                                                ClassGuidBuffer, &Size, 0);
+        ok(cr == CR_SUCCESS, "CM_Get_DevNode_Registry_PropertyW(ClassGuid): %lu\n", cr);
+        ok(Type == REG_SZ, "ClassGuid registry type 0x%08lx\n", Type);
+        ok(!wcscmp(ClassGuidBuffer, ClassGuidText), "ClassGuid registry value '%ls'\n", ClassGuidBuffer);
+        ZeroMemory(ClassGuidBuffer, sizeof(ClassGuidBuffer));
+        Size = sizeof(ClassGuidBuffer);
+        cr = CM_Get_DevNode_Registry_PropertyW(DevInst, CM_DRP_CLASSGUID, NULL,
+                                                ClassGuidBuffer, &Size, 0);
+        ok(cr == CR_SUCCESS, "CM_Get_DevNode_Registry_PropertyW(ClassGuid, no type): %lu\n", cr);
+        ok(!wcscmp(ClassGuidBuffer, ClassGuidText), "ClassGuid registry value without type '%ls'\n",
+           ClassGuidBuffer);
+        {
+            HKEY SoftwareKey = NULL;
+            DWORD Marker = 0x5747444E;
+            DWORD Readback = 0;
+            DWORD ReadbackSize = sizeof(Readback);
+
+            cr = CM_Open_DevNode_Key(DevInst, KEY_QUERY_VALUE | KEY_SET_VALUE, 0,
+                                     RegDisposition_OpenAlways, &SoftwareKey, CM_REGISTRY_SOFTWARE);
+            ok(cr == CR_SUCCESS, "CM_Open_DevNode_Key(OpenAlways, software): %lu\n", cr);
+            if (cr == CR_SUCCESS)
+            {
+                LONG status = RegSetValueExW(SoftwareKey, L"LiberNTSwDeviceTest", 0, REG_DWORD,
+                                             (const BYTE *)&Marker, sizeof(Marker));
+                ok(status == ERROR_SUCCESS, "RegSetValueExW(software key): %ld\n", status);
+                status = RegQueryValueExW(SoftwareKey, L"LiberNTSwDeviceTest", NULL, NULL,
+                                          (BYTE *)&Readback, &ReadbackSize);
+                ok(status == ERROR_SUCCESS && Readback == Marker,
+                   "RegQueryValueExW(software key): %ld, value 0x%08lx\n", status, Readback);
+                RegDeleteValueW(SoftwareKey, L"LiberNTSwDeviceTest");
+                RegCloseKey(SoftwareKey);
+            }
+        }
+    }
+    SwDeviceClose(Device);
+    UninstallTestDevice(Result->InstanceId);
+}
+
 static ULONG
 CountRootChildren(PCWSTR DeviceId)
 {
@@ -370,8 +465,10 @@ START_TEST(SwDevice)
     SecondResult.Event = CreateEventW(NULL, TRUE, FALSE, NULL);
     UninstallTestDevice(TEST_DEVICE_ID);
     UninstallTestDevice(CHILD_DEVICE_ID);
+    UninstallTestDevice(PROPERTY_DEVICE_ID);
 
     TestParameters(&Result);
+    TestProperties(&Result);
 
     hr = CreateTestDevice(TEST_INSTANCE, &Result, &Device);
     if (hr == E_ACCESSDENIED || hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED))
@@ -453,6 +550,7 @@ START_TEST(SwDevice)
 
     UninstallTestDevice(TEST_DEVICE_ID);
     UninstallTestDevice(CHILD_DEVICE_ID);
+    UninstallTestDevice(PROPERTY_DEVICE_ID);
     CloseHandle(Result.Event);
     CloseHandle(SecondResult.Event);
 }

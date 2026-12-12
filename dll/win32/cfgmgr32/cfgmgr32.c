@@ -158,7 +158,7 @@ static LSTATUS init_registry_property( struct property *prop, const DEVPROPKEY *
     if (!(prop->size = size)) return ERROR_INVALID_USER_BUFFER;
     if (!(prop->buffer = buffer) && (*prop->size)) return ERROR_INVALID_USER_BUFFER;
     prop->type = NULL;
-    prop->flags = ansi ? PROP_FLAG_ANSI : 0;
+    prop->flags = PROP_FLAG_REGISTRY | (ansi ? PROP_FLAG_ANSI : 0);
     memcpy( &prop->key, base, sizeof(prop->key) );
     prop->key.pid = property + 1;
     prop->reg_type = type;
@@ -1304,6 +1304,8 @@ static LSTATUS query_device_class_name( HKEY hkey, struct property *prop )
 
 static LSTATUS query_device_property( HKEY hkey, const struct device *dev, struct property *prop )
 {
+    LSTATUS err;
+
 #ifdef __REACTOS__
     if (!memcmp( &DEVPKEY_Device_Class, &prop->key, sizeof(prop->key) ))
         return query_device_class_name( hkey, prop );
@@ -1344,6 +1346,12 @@ static LSTATUS query_device_property( HKEY hkey, const struct device *dev, struc
         return err;
     }
 #endif
+
+    if (!(prop->flags & PROP_FLAG_REGISTRY))
+    {
+        err = query_property( hkey, L"Properties\\", DEVPROP_TYPE_EMPTY, prop );
+        if (err != ERROR_NOT_FOUND && err != ERROR_FILE_NOT_FOUND) return err;
+    }
 
     for (UINT i = 0; i < ARRAY_SIZE(device_properties); i++)
     {
@@ -2818,6 +2826,55 @@ CONFIGRET WINAPI CM_Open_DevNode_Key_Ex( DEVINST node, REGSAM access, ULONG prof
 #endif
         if (RegQueryValueExW( dev_key, L"Driver", NULL, NULL, (BYTE *)driver, &len )) err = ERROR_NOT_FOUND;
         RegCloseKey( dev_key );
+
+        if (err == ERROR_NOT_FOUND && !open && flags == CM_REGISTRY_SOFTWARE)
+        {
+            WCHAR class_guid[39];
+            WCHAR driver_path[48];
+            DWORD type, index, key_disposition;
+            HKEY class_key, created_key;
+            DWORD class_guid_len = sizeof(class_guid);
+
+            if ((err = open_device_key( HKEY_LOCAL_MACHINE, &dev, KEY_QUERY_VALUE | KEY_SET_VALUE, TRUE, &dev_key )))
+                return map_error( err );
+            err = RegQueryValueExW( dev_key, L"ClassGUID", NULL, &type, (BYTE *)class_guid, &class_guid_len );
+            if (err || type != REG_SZ || class_guid_len != sizeof(class_guid) || class_guid[0] != L'{' ||
+                class_guid[37] != L'}' || class_guid[38] != UNICODE_NULL)
+            {
+                RegCloseKey( dev_key );
+                return map_error( err ? err : ERROR_INVALID_DATA );
+            }
+            if ((err = open_key( HKEY_LOCAL_MACHINE, control_classW, KEY_CREATE_SUB_KEY, FALSE, &class_key )))
+            {
+                RegCloseKey( dev_key );
+                return map_error( err );
+            }
+            for (index = 0; index <= 9999; index++)
+            {
+                swprintf( driver_path, ARRAY_SIZE(driver_path), L"%s\\%04lu", class_guid, index );
+                err = RegCreateKeyExW( class_key, driver_path, 0, NULL, REG_OPTION_NON_VOLATILE,
+                                       access, NULL, &created_key, &key_disposition );
+                if (err) break;
+                if (key_disposition == REG_CREATED_NEW_KEY)
+                {
+                    len = (lstrlenW(driver_path) + 1) * sizeof(WCHAR);
+                    err = RegSetValueExW( dev_key, L"Driver", 0, REG_SZ, (const BYTE *)driver_path, len );
+                    if (err)
+                    {
+                        RegCloseKey( created_key );
+                        RegDeleteKeyW( class_key, driver_path );
+                    }
+                    else
+                        *hkey = created_key;
+                    break;
+                }
+                RegCloseKey( created_key );
+            }
+            if (index > 9999 && !err) err = ERROR_GEN_FAILURE;
+            RegCloseKey( class_key );
+            RegCloseKey( dev_key );
+            return map_error( err );
+        }
 
         if (!err) err = open_class_key( root, driver, access, open, hkey );
         return map_error( err );

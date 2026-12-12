@@ -43,6 +43,15 @@ Query_Main(
     DWORD Options,
     PDNS_RECORD *QueryResultSet);
 
+DNS_STATUS
+WINAPI
+DnsIntQueryWithPolicy(
+    LPCWSTR Name,
+    WORD Type,
+    DWORD Options,
+    PDNS_RECORD *QueryResultSet,
+    PBOOL UsedVpnDns);
+
 #endif /* __WIDL__ */
 
 #ifdef __cplusplus

@@ -116,11 +116,12 @@ NDIS_STATUS NDISCall(
     return NdisStatus;
 }
 
-NDIS_STATUS
+static NDIS_STATUS
 GetPacketTypeFromHeaderBuffer(PLAN_ADAPTER Adapter,
                               PVOID HeaderBuffer,
                               ULONG HeaderBufferSize,
-                              PULONG PacketType)
+                              PULONG PacketType,
+                              PBOOLEAN NonUnicast)
 {
     PETH_HEADER EthHeader = HeaderBuffer;
 
@@ -140,7 +141,33 @@ GetPacketTypeFromHeaderBuffer(PLAN_ADAPTER Adapter,
                See RFC 1122, section 2.3.3 for more information */
 
             *PacketType = EthHeader->EType;
+            *NonUnicast = (EthHeader->DstAddr[0] & 1) != 0;
             break;
+
+        case NdisMediumIP:
+        {
+            PIP_HEADER Header = HeaderBuffer;
+            UCHAR Version = HeaderBufferSize ? Header->v4.VerIHL >> 4 : 0;
+
+            ASSERT(Adapter->HeaderSize == 0);
+            if (Version == 4 && HeaderBufferSize >= sizeof(Header->v4))
+            {
+                ULONG Destination = DN2H(Header->v4.DstAddr);
+
+                *PacketType = ETYPE_IPv4;
+                *NonUnicast = Destination == 0xffffffff || (Destination & 0xf0000000) == 0xe0000000;
+            }
+            else if (Version == 6 && HeaderBufferSize >= sizeof(Header->v6))
+            {
+                *PacketType = ETYPE_IPv6;
+                *NonUnicast = ((const UCHAR *)Header->v6.DstAddr)[0] == 0xff;
+            }
+            else
+            {
+                return NDIS_STATUS_NOT_ACCEPTED;
+            }
+            break;
+        }
 
         default:
             TI_DbgPrint(MIN_TRACE, ("Unsupported media.\n"));
@@ -567,9 +594,13 @@ VOID NTAPI ProtocolReceive(
     PLAN_ADAPTER Adapter = (PLAN_ADAPTER)BindingContext;
     PNET_BUFFER_LIST Nbl;
     PNET_BUFFER NetBuffer;
-    ETH_HEADER HeaderStorage;
+    IP_HEADER HeaderStorage;
     PVOID HeaderBuffer;
     ULONG FrameSize;
+    ULONG HeaderSize;
+    BOOLEAN NonUnicast;
+
+    C_ASSERT(sizeof(HeaderStorage) >= sizeof(ETH_HEADER));
 
     for (Nbl = NetBufferLists; Nbl; Nbl = NET_BUFFER_LIST_NEXT_NBL(Nbl))
     {
@@ -588,14 +619,17 @@ VOID NTAPI ProtocolReceive(
                 continue;
             }
 
-            HeaderBuffer = NdisGetDataBuffer(NetBuffer, Adapter->HeaderSize, &HeaderStorage, 1, 0);
+            HeaderSize = Adapter->Media == NdisMediumIP ? min(FrameSize, sizeof(HeaderStorage)) : Adapter->HeaderSize;
+            HeaderBuffer = NdisGetDataBuffer(NetBuffer, HeaderSize, &HeaderStorage,
+                                             Adapter->Media == NdisMediumIP ? sizeof(ULONG) : 1, 0);
             if (!HeaderBuffer)
                 continue;
 
             NdisStatus = GetPacketTypeFromHeaderBuffer(Adapter,
                                                        HeaderBuffer,
-                                                       Adapter->HeaderSize,
-                                                       &PacketType);
+                                                       HeaderSize,
+                                                       &PacketType,
+                                                       &NonUnicast);
             if (NdisStatus != NDIS_STATUS_SUCCESS)
                 continue;
 
@@ -610,8 +644,7 @@ VOID NTAPI ProtocolReceive(
             GetDataPtr(NdisPacket, 0, &BufferData, &PacketSize);
 
             if (LanCopyNetBuffer(NetBuffer, Adapter->HeaderSize, (PUCHAR)BufferData, PacketSize) != PacketSize ||
-                !LanSubmitReceive(BindingContext, NdisPacket, PacketSize, TRUE,
-                                  (BOOLEAN)(((PETH_HEADER)HeaderBuffer)->DstAddr[0] & 1)))
+                !LanSubmitReceive(BindingContext, NdisPacket, PacketSize, TRUE, NonUnicast))
             {
                 FreeNdisPacket(NdisPacket);
             }
@@ -1124,6 +1157,7 @@ VOID LANTransmit(
     PMDL Mdl;
     PIP_INTERFACE Interface = Adapter->Context;
     BOOLEAN FromLookaside;
+    BOOLEAN NonUnicast;
 
     TI_DbgPrint(DEBUG_DATALINK,
 		("Called( NdisPacket %x, Offset %d, Adapter %x )\n",
@@ -1156,6 +1190,26 @@ VOID LANTransmit(
 		 Adapter->HWAddress[5] & 0xff));
 
     GetDataPtr( NdisPacket, 0, &OldData, &OldSize );
+
+    if (Adapter->Media == NdisMediumIP)
+    {
+        ULONG PacketType;
+
+        ASSERT(Offset == 0);
+        if (GetPacketTypeFromHeaderBuffer(Adapter, OldData, OldSize, &PacketType, &NonUnicast) != NDIS_STATUS_SUCCESS ||
+            !((Type == LAN_PROTO_IPv4 && PacketType == ETYPE_IPv4) ||
+              (Type == LAN_PROTO_IPv6 && PacketType == ETYPE_IPv6)))
+        {
+            LanSendDone(Adapter);
+            (*PC(NdisPacket)->DLComplete)(PC(NdisPacket)->Context, NdisPacket, NDIS_STATUS_NOT_ACCEPTED);
+            return;
+        }
+    }
+    else
+    {
+        ASSERT(Adapter->Media == NdisMedium802_3);
+        NonUnicast = !LinkAddress || (((PUCHAR)LinkAddress)[0] & 1);
+    }
 
     Size = OldSize + Adapter->HeaderSize;
     FromLookaside = Size <= LAN_FRAME_LOOKASIDE_SIZE;
@@ -1219,13 +1273,19 @@ VOID LANTransmit(
             }
             break;
 
+        case NdisMediumIP:
+            NdisSetNblFlag(Nbl, Type == LAN_PROTO_IPv4 ? NDIS_NBL_FLAGS_IS_IPV4 : NDIS_NBL_FLAGS_IS_IPV6);
+            NET_BUFFER_LIST_INFO(Nbl, NetBufferListFrameType) =
+                (PVOID)(ULONG_PTR)(Type == LAN_PROTO_IPv4 ? ETYPE_IPv4 : ETYPE_IPv6);
+            break;
+
         default:
             /* FIXME: Support other medias */
             break;
     }
 
 	TI_DbgPrint( MID_TRACE, ("LinkAddress: %x\n", LinkAddress));
-	if( LinkAddress ) {
+	if (LinkAddress && Adapter->Media == NdisMedium802_3) {
 	    TI_DbgPrint
 		( MID_TRACE,
 		  ("Link Address [%02x %02x %02x %02x %02x %02x]\n",
@@ -1239,8 +1299,7 @@ VOID LANTransmit(
 
     /* Update interface stats */
     InterlockedExchangeAdd((volatile LONG *)&Interface->Stats.OutBytes, (LONG)Size);
-    InterlockedIncrement((volatile LONG *)(LinkAddress && !(((PUCHAR)LinkAddress)[0] & 1) ? &Interface->Stats.OutUnicast
-                                                                                          : &Interface->Stats.OutNUnicast));
+    InterlockedIncrement((volatile LONG *)(NonUnicast ? &Interface->Stats.OutNUnicast : &Interface->Stats.OutUnicast));
 
 	TI_DbgPrint(MID_TRACE, ("NdisSend\n"));
 	NdisSendNetBufferLists(Adapter->NdisHandle,
@@ -1523,6 +1582,16 @@ BOOLEAN BindAdapter(
     }
     Adapter->MaxPacketSize = Adapter->MTU + Adapter->HeaderSize;
 
+    NdisStatus = NDISCall(Adapter,
+                          NdisRequestSetInformation,
+                          OID_GEN_CURRENT_PACKET_FILTER,
+                          &Adapter->PacketFilter,
+                          sizeof(UINT));
+    if (NdisStatus != NDIS_STATUS_SUCCESS) {
+        TI_DbgPrint(DEBUG_DATALINK, ("Could not set packet filter (0x%X).\n", NdisStatus));
+        return FALSE;
+    }
+
     /* Bind the adapter to IP layer */
     BindInfo.Context       = Adapter;
     BindInfo.HeaderSize    = Adapter->HeaderSize;
@@ -1531,6 +1600,7 @@ BOOLEAN BindAdapter(
     BindInfo.Address       = (PUCHAR)&Adapter->HWAddress;
     BindInfo.AddressLength = Adapter->HWAddressLength;
     BindInfo.Transmit      = LANTransmit;
+    BindInfo.RawIp         = Adapter->Media == NdisMediumIP;
 
     IF = IPCreateInterface(&BindInfo);
 
@@ -1578,20 +1648,6 @@ BOOLEAN BindAdapter(
     ProtocolStatus(Adapter,
                    (BindParameters->MediaConnectState == MediaConnectStateConnected) ? NDIS_STATUS_MEDIA_CONNECT : NDIS_STATUS_MEDIA_DISCONNECT,
                    NULL, 0);
-
-    /* Set packet filter so we can send and receive packets */
-    NdisStatus = NDISCall(Adapter,
-                          NdisRequestSetInformation,
-                          OID_GEN_CURRENT_PACKET_FILTER,
-                          &Adapter->PacketFilter,
-                          sizeof(UINT));
-
-    if (NdisStatus != NDIS_STATUS_SUCCESS) {
-        TI_DbgPrint(DEBUG_DATALINK, ("Could not set packet filter (0x%X).\n", NdisStatus));
-        IPUnregisterInterface(IF);
-        IPDestroyInterface(IF);
-        return FALSE;
-    }
 
     LANUpdateMulticastList(Adapter, LanAllHostsMac, TRUE);
 
@@ -1657,8 +1713,9 @@ NDIS_STATUS LANRegisterAdapter(
 
     TI_DbgPrint(DEBUG_DATALINK, ("Called.\n"));
 
-    if (BindParameters->MediaType != NdisMedium802_3 ||
-        BindParameters->MacAddressLength != IEEE_802_ADDR_LENGTH)
+    if (!((BindParameters->MediaType == NdisMedium802_3 &&
+           BindParameters->MacAddressLength == IEEE_802_ADDR_LENGTH) ||
+          (BindParameters->MediaType == NdisMediumIP && BindParameters->MacAddressLength == 0)))
         return NDIS_STATUS_UNSUPPORTED_MEDIA;
 
     IF = ExAllocatePoolWithTag(NonPagedPool, sizeof(LAN_ADAPTER), LAN_ADAPTER_TAG);
@@ -1698,6 +1755,7 @@ NDIS_STATUS LANRegisterAdapter(
 
     /* Initialize array with media IDs we support */
     MediaArray[MEDIA_ETH] = NdisMedium802_3;
+    MediaArray[MEDIA_IP] = NdisMediumIP;
 
     RtlZeroMemory(&OpenParameters, sizeof(OpenParameters));
     OpenParameters.Header.Type = NDIS_OBJECT_TYPE_OPEN_PARAMETERS;
@@ -1729,6 +1787,7 @@ NDIS_STATUS LANRegisterAdapter(
     }
 
     IF->Media = MediaArray[MediaIndex];
+    IF->IfType = BindParameters->IfType;
 
     /* Fill LAN_ADAPTER structure with some adapter specific information */
     switch (IF->Media) {
@@ -1743,6 +1802,12 @@ NDIS_STATUS LANRegisterAdapter(
             NDIS_PACKET_TYPE_BROADCAST |
             NDIS_PACKET_TYPE_DIRECTED  |
             NDIS_PACKET_TYPE_MULTICAST;
+        break;
+
+    case NdisMediumIP:
+        ASSERT(!IF->HWAddressLength && !IF->HeaderSize && !IF->MinFrameSize);
+        IF->PacketFilter = BindParameters->SupportedPacketFilters &
+            (NDIS_PACKET_TYPE_DIRECTED | NDIS_PACKET_TYPE_ALL_MULTICAST | NDIS_PACKET_TYPE_BROADCAST);
         break;
 
     default:

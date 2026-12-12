@@ -9,8 +9,9 @@
 
 /* Media we support */
 #define MEDIA_ETH 0
+#define MEDIA_IP  1
 
-#define MAX_MEDIA 1
+#define MAX_MEDIA 2
 
 #define IEEE_802_ADDR_LENGTH 6
 
@@ -56,6 +57,7 @@ typedef struct LAN_ADAPTER {
     NDIS_MEDIUM Media;                      /* Media type */
     UCHAR HWAddress[IEEE_802_ADDR_LENGTH];  /* Local HW address */
     UINT HWAddressLength;                   /* Length of HW address */
+    NET_IFTYPE IfType;
     UCHAR BCastMask;                        /* Mask for checking broadcast */
     UCHAR BCastCheck;                       /* Value to check against */
     UCHAR BCastOffset;                      /* Offset in frame to check against */

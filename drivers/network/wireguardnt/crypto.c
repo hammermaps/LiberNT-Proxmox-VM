@@ -2869,6 +2869,7 @@ BOOLEAN CryptoSelftest(VOID)
     {
         if (!ChaCha20Poly1305Selftest(&Simd))
         {
+            DbgPrintEx(DPFLTR_DEFAULT_ID, DPFLTR_ERROR_LEVEL, "WireGuard crypto self-test failed for features 0x%lx\n", Simd.CpuFeatures);
             LogDebug("chacha20poly1305 self-test combination 0x%lx: FAIL", Simd.CpuFeatures);
             Success = FALSE;
         }

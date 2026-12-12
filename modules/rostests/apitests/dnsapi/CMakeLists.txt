@@ -3,6 +3,7 @@ list(APPEND SOURCE
     DnsQuery.c
     HostsFile.c
     ResolverCore.c
+    VpnDns.c
     testlist.c)
 
 add_executable(dnsapi_apitest ${SOURCE})

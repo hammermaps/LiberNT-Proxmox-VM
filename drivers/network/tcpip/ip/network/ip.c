@@ -235,6 +235,7 @@ PIP_INTERFACE IPCreateInterface(
 
     IF->Free       = FreeIF;
     IF->Context    = BindInfo->Context;
+    IF->RawIp      = BindInfo->RawIp;
     IF->HeaderSize = BindInfo->HeaderSize;
     IF->MinFrameSize = BindInfo->MinFrameSize;
     IF->MTU          = BindInfo->MTU;
@@ -242,7 +243,7 @@ PIP_INTERFACE IPCreateInterface(
     IF->RetransmitTime = 1000;
     IF->BaseReachableTime = 30000;
     IF->ReachableTime = IF->BaseReachableTime / 2 + (ULONG)(Random() % IF->BaseReachableTime);
-    IF->DadTransmits = 3;
+    IF->DadTransmits = IF->RawIp ? 0 : 3;
     IF->RouterDiscoveryBehavior = 2;
     IF->PathMtuDiscoveryTimeout = 600000;
     IF->LinkLocalAddressTimeout = 6500;

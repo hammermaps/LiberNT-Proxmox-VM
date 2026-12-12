@@ -43,6 +43,9 @@ static_assert(
 #undef SIZE_OF_EMBEDDED
 
 static DRIVER_DISPATCH *PriorDispatchDeviceControl, *PriorDispatchCreate, *PriorDispatchPnp;
+static DRIVER_DISPATCH *PriorDispatchCleanup, *PriorDispatchClose;
+static LIST_ENTRY IoctlDevices;
+static EX_PUSH_LOCK IoctlDevicesLock;
 /* The following binary blob security descriptor was generated via:
  *    PSECURITY_DESCRIPTOR Sd;
  *    ULONG SdLen;
@@ -83,17 +86,57 @@ HasAccess(_In_ ACCESS_MASK DesiredAccess, _In_ KPROCESSOR_MODE AccessMode, _Out_
     return HasAccess;
 }
 
-static WG_DEVICE *
-WgDeviceFromFdo(_In_ DEVICE_OBJECT *DeviceObject)
+_Use_decl_annotations_
+VOID
+IoctlActivate(WG_DEVICE *Wg)
 {
-    if (DeviceObject->DeviceType != FILE_DEVICE_PHYSICAL_NETCARD || !DeviceObject->DeviceExtension)
-        return NULL;
-    return NdisWdfGetAdapterContextFromAdapterHandle(DeviceObject->DeviceExtension);
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    NT_ASSERT(Wg->FunctionalDevice != NULL);
+    ExInitializeRundownProtection(&Wg->IoctlRundown);
+    KeInitializeEvent(&Wg->IoctlRemoval, NotificationEvent, FALSE);
+    MuAcquirePushLockExclusive(&IoctlDevicesLock);
+    InsertTailList(&IoctlDevices, &Wg->IoctlList);
+    MuReleasePushLockExclusive(&IoctlDevicesLock);
+}
+
+_Use_decl_annotations_
+VOID
+IoctlDeactivate(WG_DEVICE *Wg)
+{
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    MuAcquirePushLockExclusive(&IoctlDevicesLock);
+    RemoveEntryList(&Wg->IoctlList);
+    KeSetEvent(&Wg->IoctlRemoval, IO_NO_INCREMENT, FALSE);
+    MuReleasePushLockExclusive(&IoctlDevicesLock);
+    ExWaitForRundownProtectionRelease(&Wg->IoctlRundown);
+}
+
+static WG_DEVICE *
+FindIoctlDeviceLocked(_In_ DEVICE_OBJECT *DeviceObject)
+{
+    WG_DEVICE *Wg;
+    LIST_FOR_EACH_ENTRY (Wg, &IoctlDevices, IoctlList)
+    {
+        if (Wg->FunctionalDevice == DeviceObject)
+            return Wg;
+    }
+    return NULL;
+}
+
+static WG_DEVICE *
+ReferenceIoctlDevice(_In_ DEVICE_OBJECT *DeviceObject)
+{
+    MuAcquirePushLockShared(&IoctlDevicesLock);
+    WG_DEVICE *Wg = FindIoctlDeviceLocked(DeviceObject);
+    if (Wg && (KeReadStateEvent(&Wg->IoctlRemoval) || !ExAcquireRundownProtection(&Wg->IoctlRundown)))
+        Wg = NULL;
+    MuReleasePushLockShared(&IoctlDevicesLock);
+    return Wg;
 }
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 static VOID
-Get(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
+Get(_Inout_ WG_DEVICE *Wg, _Inout_ IRP *Irp)
 {
     Irp->IoStatus.Information = 0;
     if (!HasAccess(FILE_READ_DATA, Irp->RequestorMode, &Irp->IoStatus.Status))
@@ -108,13 +151,6 @@ Get(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
             Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
             return;
         }
-    }
-
-    WG_DEVICE *Wg = WgDeviceFromFdo(DeviceObject);
-    if (!Wg || ReadBooleanNoFence(&Wg->IsDeviceRemoving))
-    {
-        Irp->IoStatus.Status = NDIS_STATUS_ADAPTER_REMOVED;
-        return;
     }
 
     MuAcquirePushLockExclusive(&Wg->DeviceUpdateLock);
@@ -472,7 +508,7 @@ cleanupLock:
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 static VOID
-Set(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
+Set(_Inout_ WG_DEVICE *Wg, _Inout_ IRP *Irp)
 {
     Irp->IoStatus.Information = 0;
     if (!HasAccess(FILE_WRITE_DATA, Irp->RequestorMode, &Irp->IoStatus.Status))
@@ -488,13 +524,6 @@ Set(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
     if (!UnsafeIoctlInterface)
     {
         Irp->IoStatus.Status = STATUS_INSUFFICIENT_RESOURCES;
-        return;
-    }
-
-    WG_DEVICE *Wg = WgDeviceFromFdo(DeviceObject);
-    if (!Wg || ReadBooleanNoFence(&Wg->IsDeviceRemoving))
-    {
-        Irp->IoStatus.Status = NDIS_STATUS_ADAPTER_REMOVED;
         return;
     }
 
@@ -555,7 +584,7 @@ Down(_Inout_ WG_DEVICE *Wg)
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 static VOID
-AdapterState(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
+AdapterState(_Inout_ WG_DEVICE *Wg, _Inout_ IRP *Irp)
 {
     Irp->IoStatus.Information = 0;
     if (!HasAccess(FILE_WRITE_DATA, Irp->RequestorMode, &Irp->IoStatus.Status))
@@ -569,12 +598,6 @@ AdapterState(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
     WG_IOCTL_ADAPTER_STATE Op;
     RtlCopyMemory(&Op, Irp->AssociatedIrp.SystemBuffer, sizeof(Op));
 
-    WG_DEVICE *Wg = WgDeviceFromFdo(DeviceObject);
-    if (!Wg || ReadBooleanNoFence(&Wg->IsDeviceRemoving))
-    {
-        Irp->IoStatus.Status = NDIS_STATUS_ADAPTER_REMOVED;
-        return;
-    }
     MuAcquirePushLockExclusive(&Wg->DeviceUpdateLock);
     switch (Op)
     {
@@ -584,6 +607,7 @@ AdapterState(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
             Op = ReadBooleanNoFence(&Wg->IsUp) ? WG_IOCTL_ADAPTER_STATE_UP : WG_IOCTL_ADAPTER_STATE_DOWN;
             RtlCopyMemory(Irp->AssociatedIrp.SystemBuffer, &Op, sizeof(Op));
             Irp->IoStatus.Information = sizeof(Op);
+            Irp->IoStatus.Status = STATUS_SUCCESS;
         }
         else
             Irp->IoStatus.Status = STATUS_INVALID_PARAMETER;
@@ -602,18 +626,11 @@ AdapterState(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
 
 _IRQL_requires_max_(PASSIVE_LEVEL)
 static VOID
-ReadLogLine(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
+ReadLogLine(_Inout_ WG_DEVICE *Wg, _Inout_ IRP *Irp)
 {
     Irp->IoStatus.Information = 0;
     if (!HasAccess(FILE_READ_DATA, Irp->RequestorMode, &Irp->IoStatus.Status))
         return;
-
-    WG_DEVICE *Wg = WgDeviceFromFdo(DeviceObject);
-    if (!Wg || ReadBooleanNoFence(&Wg->IsDeviceRemoving))
-    {
-        Irp->IoStatus.Status = NDIS_STATUS_ADAPTER_REMOVED;
-        return;
-    }
 
     IO_STACK_LOCATION *Stack = IoGetCurrentIrpStackLocation(Irp);
     if (Stack->Parameters.DeviceIoControl.OutputBufferLength < sizeof(WG_IOCTL_LOG_ENTRY))
@@ -621,9 +638,18 @@ ReadLogLine(_In_ DEVICE_OBJECT *DeviceObject, _Inout_ IRP *Irp)
         Irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
         return;
     }
-    Irp->IoStatus.Status = LogRingRead(&Wg->Log, Irp->AssociatedIrp.SystemBuffer, &Wg->IsDeviceRemoving);
+    Irp->IoStatus.Status = LogRingRead(&Wg->Log, Irp->AssociatedIrp.SystemBuffer, &Wg->IoctlRemoval);
     if (NT_SUCCESS(Irp->IoStatus.Status))
         Irp->IoStatus.Information = sizeof(WG_IOCTL_LOG_ENTRY);
+}
+
+static NTSTATUS
+CompleteIrp(_Inout_ IRP *Irp, NTSTATUS Status)
+{
+    Irp->IoStatus.Status = Status;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return Status;
 }
 
 _Dispatch_type_(IRP_MJ_DEVICE_CONTROL)
@@ -633,23 +659,33 @@ static NTSTATUS
 DispatchDeviceControl(DEVICE_OBJECT *DeviceObject, IRP *Irp)
 {
     IO_STACK_LOCATION *Stack = IoGetCurrentIrpStackLocation(Irp);
-    switch (Stack->Parameters.DeviceIoControl.IoControlCode)
+    ULONG Code = Stack->Parameters.DeviceIoControl.IoControlCode;
+    if (Code != WG_IOCTL_GET && Code != WG_IOCTL_SET &&
+        Code != WG_IOCTL_SET_ADAPTER_STATE && Code != WG_IOCTL_READ_LOG_LINE)
+        return PriorDispatchDeviceControl(DeviceObject, Irp);
+
+    NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    WG_DEVICE *Wg = ReferenceIoctlDevice(DeviceObject);
+    if (!Wg)
+        return CompleteIrp(Irp, NDIS_STATUS_ADAPTER_REMOVED);
+
+    switch (Code)
     {
     case WG_IOCTL_GET:
-        Get(DeviceObject, Irp);
+        Get(Wg, Irp);
         break;
     case WG_IOCTL_SET:
-        Set(DeviceObject, Irp);
+        Set(Wg, Irp);
         break;
     case WG_IOCTL_SET_ADAPTER_STATE:
-        AdapterState(DeviceObject, Irp);
-        break;
-    case WG_IOCTL_READ_LOG_LINE:
-        ReadLogLine(DeviceObject, Irp);
+        AdapterState(Wg, Irp);
         break;
     default:
-        return PriorDispatchDeviceControl(DeviceObject, Irp);
+        NT_ASSERT(Code == WG_IOCTL_READ_LOG_LINE);
+        ReadLogLine(Wg, Irp);
+        break;
     }
+    ExReleaseRundownProtection(&Wg->IoctlRundown);
     NTSTATUS Status = Irp->IoStatus.Status;
     IoCompleteRequest(Irp, IO_NO_INCREMENT);
     return Status;
@@ -661,14 +697,28 @@ _Use_decl_annotations_
 static NTSTATUS
 DispatchCreate(DEVICE_OBJECT *DeviceObject, IRP *Irp)
 {
-    WG_DEVICE *Wg = WgDeviceFromFdo(DeviceObject);
-    if (Wg && ReadBooleanNoFence(&Wg->IsDeviceRemoving))
-    {
-        Irp->IoStatus.Status = NDIS_STATUS_ADAPTER_REMOVED;
-        IoCompleteRequest(Irp, IO_NO_INCREMENT);
-        return NDIS_STATUS_ADAPTER_REMOVED;
-    }
-    return PriorDispatchCreate(DeviceObject, Irp);
+    if (DeviceObject->DeviceType != FILE_DEVICE_PHYSICAL_NETCARD)
+        return PriorDispatchCreate(DeviceObject, Irp);
+
+    WG_DEVICE *Wg = ReferenceIoctlDevice(DeviceObject);
+    if (!Wg)
+        return CompleteIrp(Irp, NDIS_STATUS_ADAPTER_REMOVED);
+    ExReleaseRundownProtection(&Wg->IoctlRundown);
+    return CompleteIrp(Irp, STATUS_SUCCESS);
+}
+
+_Dispatch_type_(IRP_MJ_CLEANUP)
+_Dispatch_type_(IRP_MJ_CLOSE)
+static DRIVER_DISPATCH DispatchCleanupClose;
+_Use_decl_annotations_
+static NTSTATUS
+DispatchCleanupClose(DEVICE_OBJECT *DeviceObject, IRP *Irp)
+{
+    if (DeviceObject->DeviceType == FILE_DEVICE_PHYSICAL_NETCARD)
+        return CompleteIrp(Irp, STATUS_SUCCESS);
+    if (IoGetCurrentIrpStackLocation(Irp)->MajorFunction == IRP_MJ_CLEANUP)
+        return PriorDispatchCleanup(DeviceObject, Irp);
+    return PriorDispatchClose(DeviceObject, Irp);
 }
 
 _Dispatch_type_(IRP_MJ_PNP)
@@ -692,12 +742,16 @@ DispatchPnp(DEVICE_OBJECT *DeviceObject, IRP *Irp)
         goto ndisDispatch;
     }
 
-    WG_DEVICE *Wg = WgDeviceFromFdo(DeviceObject);
-    if (!Wg)
-        goto ndisDispatch;
-    WriteBooleanNoFence(&Wg->IsDeviceRemoving, Removing);
-    if (Removing)
-        KeSetEvent(&Wg->Log.NewEntry, IO_NO_INCREMENT, FALSE);
+    MuAcquirePushLockExclusive(&IoctlDevicesLock);
+    WG_DEVICE *Wg = FindIoctlDeviceLocked(DeviceObject);
+    if (Wg)
+    {
+        if (Removing)
+            KeSetEvent(&Wg->IoctlRemoval, IO_NO_INCREMENT, FALSE);
+        else
+            KeClearEvent(&Wg->IoctlRemoval);
+    }
+    MuReleasePushLockExclusive(&IoctlDevicesLock);
 
 ndisDispatch:
     return PriorDispatchPnp(DeviceObject, Irp);
@@ -710,10 +764,16 @@ _Use_decl_annotations_
 VOID
 IoctlDriverEntry(DRIVER_OBJECT *DriverObject)
 {
+    InitializeListHead(&IoctlDevices);
+    MuInitializePushLock(&IoctlDevicesLock);
     PriorDispatchDeviceControl = DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL];
     PriorDispatchCreate = DriverObject->MajorFunction[IRP_MJ_CREATE];
+    PriorDispatchCleanup = DriverObject->MajorFunction[IRP_MJ_CLEANUP];
+    PriorDispatchClose = DriverObject->MajorFunction[IRP_MJ_CLOSE];
     PriorDispatchPnp = DriverObject->MajorFunction[IRP_MJ_PNP];
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = DispatchDeviceControl;
     DriverObject->MajorFunction[IRP_MJ_CREATE] = DispatchCreate;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP] = DispatchCleanupClose;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = DispatchCleanupClose;
     DriverObject->MajorFunction[IRP_MJ_PNP] = DispatchPnp;
 }

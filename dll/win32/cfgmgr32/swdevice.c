@@ -120,7 +120,10 @@ SwDeviceCreate(
 {
     RPC_BINDING_HANDLE BindingHandle;
     PSW_DEVICE Device;
+    PNPSW_DEVICE_PROPERTY *RpcProperties = NULL;
     ULONG HardwareCount, CompatibleCount;
+    ULONG i;
+    SIZE_T RpcPropertySize;
     HRESULT hr;
 
     TRACE("SwDeviceCreate(%s %s %p %lu %p %p %p %p)\n",
@@ -151,16 +154,57 @@ SwDeviceCreate(
     if (HardwareCount > PNPSW_MAX_ID_LIST_LEN || CompatibleCount > PNPSW_MAX_ID_LIST_LEN)
         return E_INVALIDARG;
 
-    /* TODO: device properties, container IDs and security descriptors */
-    if (cPropertyCount || pCreateInfo->pContainerId || pCreateInfo->pSecurityDescriptor)
+    /* TODO: container IDs and security descriptors */
+    if (pCreateInfo->pContainerId || pCreateInfo->pSecurityDescriptor)
         return E_NOTIMPL;
 
+    if (cPropertyCount)
+    {
+        RpcPropertySize = (SIZE_T)cPropertyCount * sizeof(*RpcProperties);
+        if (RpcPropertySize / sizeof(*RpcProperties) != cPropertyCount)
+            return E_INVALIDARG;
+        RpcProperties = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, RpcPropertySize);
+        if (!RpcProperties)
+            return E_OUTOFMEMORY;
+        for (i = 0; i < cPropertyCount; i++)
+        {
+            const DEVPROPERTY *Property = &pProperties[i];
+
+            if (Property->CompKey.Store != DEVPROP_STORE_SYSTEM || Property->CompKey.LocaleName)
+            {
+                HeapFree(GetProcessHeap(), 0, RpcProperties);
+                return E_NOTIMPL;
+            }
+            if ((Property->BufferSize && !Property->Buffer) ||
+                ((Property->Type == DEVPROP_TYPE_EMPTY || Property->Type == DEVPROP_TYPE_NULL) &&
+                 Property->BufferSize) ||
+                (Property->Type != DEVPROP_TYPE_EMPTY && Property->Type != DEVPROP_TYPE_NULL &&
+                 !Property->BufferSize) || Property->BufferSize > 64 * 1024)
+            {
+                HeapFree(GetProcessHeap(), 0, RpcProperties);
+                return E_INVALIDARG;
+            }
+            RpcProperties[i].Fmtid = Property->CompKey.Key.fmtid;
+            RpcProperties[i].Pid = Property->CompKey.Key.pid;
+            RpcProperties[i].Store = Property->CompKey.Store;
+            RpcProperties[i].Type = Property->Type;
+            RpcProperties[i].BufferSize = Property->BufferSize;
+            RpcProperties[i].Buffer = Property->Buffer;
+        }
+    }
+
     if (!PnpGetLocalHandles(&BindingHandle))
+    {
+        HeapFree(GetProcessHeap(), 0, RpcProperties);
         return HRESULT_FROM_WIN32(RPC_S_SERVER_UNAVAILABLE);
+    }
 
     Device = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*Device));
     if (!Device)
+    {
+        HeapFree(GetProcessHeap(), 0, RpcProperties);
         return E_OUTOFMEMORY;
+    }
     Device->Magic = SW_DEVICE_MAGIC;
     Device->References = 1;
     Device->Callback = pCallback;
@@ -179,6 +223,8 @@ SwDeviceCreate(
                                 pCreateInfo->CapabilityFlags,
                                 (LPWSTR)pCreateInfo->pszDeviceDescription,
                                 (LPWSTR)pCreateInfo->pszDeviceLocation,
+                                cPropertyCount,
+                                RpcProperties,
                                 Device->DeviceInstanceId,
                                 &Device->Handle);
     }
@@ -187,6 +233,8 @@ SwDeviceCreate(
         hr = HRESULT_FROM_WIN32(RpcExceptionCode());
     }
     RpcEndExcept;
+
+    HeapFree(GetProcessHeap(), 0, RpcProperties);
 
     if (FAILED(hr))
     {

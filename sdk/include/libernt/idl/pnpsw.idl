@@ -13,6 +13,16 @@ const unsigned long PNPSW_MAX_ID_LIST_LEN = 32767;
 typedef [context_handle] void *PNP_SWDEVICE_HANDLE;
 typedef PNP_SWDEVICE_HANDLE *PPNP_SWDEVICE_HANDLE;
 typedef [range(0, PNPSW_MAX_ID_LIST_LEN)] unsigned long PNPSW_ID_LIST_LEN;
+typedef struct _PNPSW_DEVICE_PROPERTY
+{
+    GUID Fmtid;
+    DWORD Pid;
+    DWORD Store;
+    [string, unique] LPWSTR LocaleName;
+    DWORD Type;
+    DWORD BufferSize;
+    [unique, size_is(BufferSize)] BYTE *Buffer;
+} PNPSW_DEVICE_PROPERTY;
 
 [
     uuid(cb844d4d-2e74-4f95-abc0-99f7375f4f61),
@@ -35,6 +45,8 @@ interface pnpsw
         [in] DWORD ulCapabilityFlags,
         [in, string, unique] LPWSTR pszDeviceDescription,
         [in, string, unique] LPWSTR pszDeviceLocation,
+        [in] DWORD ulPropertyCount,
+        [in, unique, size_is(ulPropertyCount)] PNPSW_DEVICE_PROPERTY *pProperties,
         [out] WCHAR szDeviceInstanceId[PNPSW_MAX_DEVICE_ID_LEN],
         [out] PPNP_SWDEVICE_HANDLE phSwDevice);
 

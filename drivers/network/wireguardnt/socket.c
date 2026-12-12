@@ -122,7 +122,19 @@ retryWhileHoldingSharedLock:
     MIB_IPFORWARD_TABLE2 *Table;
     NTSTATUS Status = GetIpForwardTable2(Addr.si_family, &Table);
     if (!NT_SUCCESS(Status))
-        return Status;
+    {
+        if (Status != STATUS_NOT_SUPPORTED)
+            return Status;
+        MIB_IPFORWARD_ROW2 BestRoute = { 0 };
+        Status = GetBestRoute2(NULL, 0, NULL, &Addr, 0, &BestRoute, &SrcAddr);
+        if (!NT_SUCCESS(Status))
+            return Status;
+        if (BestRoute.InterfaceLuid.Value == Peer->Device->InterfaceLuid.Value)
+            return STATUS_BAD_NETWORK_PATH;
+        BestIndex = BestRoute.InterfaceIndex;
+        BestLuid = BestRoute.InterfaceLuid;
+        goto routeResolved;
+    }
     union
     {
         MIB_IF_ROW2 Interface;
@@ -166,6 +178,7 @@ retryWhileHoldingSharedLock:
     if (!NT_SUCCESS(Status))
         return Status;
 
+routeResolved:
     *Irql = ExAcquireSpinLockExclusive(&Peer->EndpointLock);
     if (UpdateGeneration != Peer->Endpoint.UpdateGeneration)
     {
@@ -261,7 +274,7 @@ SocketSendNblsToPeer(WG_PEER *Peer, NET_BUFFER_LIST *First, BOOLEAN *AllKeepaliv
         FirstWskBuf,
         0,
         (PSOCKADDR)&Peer->Endpoint.Addr,
-        (ULONG)WSA_CMSGDATA_ALIGN(Peer->Endpoint.Cmsg.cmsg_len) + WSA_CMSG_SPACE(0),
+        (ULONG)WSA_CMSGHDR_ALIGN(Peer->Endpoint.Cmsg.cmsg_len),
         &Peer->Endpoint.Cmsg,
         &Ctx->Irp);
     RcuReadUnlockFromDpcLevel();
@@ -325,7 +338,7 @@ SocketSendBufferToPeer(WG_PEER *Peer, CONST VOID *Buffer, ULONG Len)
                      &Ctx->Buffer,
                      0,
                      (PSOCKADDR)&Peer->Endpoint.Addr,
-                     (ULONG)WSA_CMSGDATA_ALIGN(Peer->Endpoint.Cmsg.cmsg_len) + WSA_CMSG_SPACE(0),
+                     (ULONG)WSA_CMSGHDR_ALIGN(Peer->Endpoint.Cmsg.cmsg_len),
                      &Peer->Endpoint.Cmsg,
                      &Ctx->Irp);
     RcuReadUnlockFromDpcLevel();
@@ -386,7 +399,7 @@ SocketSendBufferAsReplyToNbl(WG_DEVICE *Wg, CONST NET_BUFFER_LIST *InNbl, CONST 
                      &Ctx->Buffer,
                      0,
                      (PSOCKADDR)&Endpoint.Addr,
-                     (ULONG)WSA_CMSGDATA_ALIGN(Endpoint.Cmsg.cmsg_len) + WSA_CMSG_SPACE(0),
+                     (ULONG)WSA_CMSGHDR_ALIGN(Endpoint.Cmsg.cmsg_len),
                      &Endpoint.Cmsg,
                      &Ctx->Irp);
     RcuReadUnlock(Irql);

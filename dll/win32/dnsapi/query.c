@@ -588,18 +588,31 @@ Query_Main(LPCWSTR Name,
            DWORD Options,
            PDNS_RECORD *QueryResultSet)
 {
+    return DnsIntQueryWithPolicy(Name, Type, Options, QueryResultSet, NULL);
+}
+
+DNS_STATUS
+WINAPI
+DnsIntQueryWithPolicy(LPCWSTR Name,
+                     WORD Type,
+                     DWORD Options,
+                     PDNS_RECORD *QueryResultSet,
+                     PBOOL UsedVpnDns)
+{
     DNS_STATUS Status;
 
     if (Name == NULL || QueryResultSet == NULL)
         return ERROR_INVALID_PARAMETER;
 
     *QueryResultSet = NULL;
+    if (UsedVpnDns)
+        *UsedVpnDns = FALSE;
 
     Status = QueryLocalName(Name, Type, QueryResultSet);
     if (Status != ERROR_FILE_NOT_FOUND)
         return Status;
 
-    return DnsIntResolve(Name, Type, Options, (PDNS_RECORDW *)QueryResultSet);
+    return DnsIntResolve(Name, Type, Options, (PDNS_RECORDW *)QueryResultSet, UsedVpnDns);
 }
 
 void

@@ -87,11 +87,15 @@ typedef struct _WG_DEVICE
     NET_LUID InterfaceLuid;
     PEPROCESS SocketOwnerProcess;
     UINT16 IncomingPort;
-    BOOLEAN IsUp, IsDeviceRemoving;
+    BOOLEAN IsUp;
     ULONG Mtu4, Mtu6;
     ULONG HandshakeRxQueueLen;
     LOG_RING Log;
     LIST_ENTRY DeviceList;
+    DEVICE_OBJECT *FunctionalDevice;
+    LIST_ENTRY IoctlList;
+    EX_RUNDOWN_REF IoctlRundown;
+    KEVENT IoctlRemoval;
 } WG_DEVICE;
 
 _Requires_lock_held_(Wg->DeviceUpdateLock)

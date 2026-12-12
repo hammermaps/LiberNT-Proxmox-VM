@@ -7,6 +7,8 @@
 
 #include "precomp.h"
 #include <swdevicedef.h>
+#define INITGUID
+#include <devpkey.h>
 
 #define NDEBUG
 #include <debug.h>
@@ -217,6 +219,78 @@ WriteDeviceInstance(
 }
 
 static
+LONG
+WriteDeviceProperties(
+    _In_ PCWSTR DeviceId,
+    _In_ DWORD PropertyCount,
+    _In_reads_opt_(PropertyCount) PNPSW_DEVICE_PROPERTY *Properties)
+{
+    HKEY hInstance, hProperty;
+    DWORD i;
+    LONG Error;
+
+    Error = RegOpenKeyExW(hEnumKey, DeviceId, 0, KEY_ALL_ACCESS, &hInstance);
+    if (Error != ERROR_SUCCESS)
+        return Error;
+
+    for (i = 0; i < PropertyCount; i++)
+    {
+        PNPSW_DEVICE_PROPERTY *Property = &Properties[i];
+        WCHAR Path[64];
+
+        swprintf(Path, ARRAYSIZE(Path), L"Properties\\{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}\\%04X",
+                 Property->Fmtid.Data1, Property->Fmtid.Data2, Property->Fmtid.Data3,
+                 Property->Fmtid.Data4[0], Property->Fmtid.Data4[1], Property->Fmtid.Data4[2],
+                 Property->Fmtid.Data4[3], Property->Fmtid.Data4[4], Property->Fmtid.Data4[5],
+                 Property->Fmtid.Data4[6], Property->Fmtid.Data4[7], Property->Pid);
+
+        if (Property->Type == DEVPROP_TYPE_EMPTY)
+        {
+            Error = RegDeleteKeyW(hInstance, Path);
+            if (Error == ERROR_FILE_NOT_FOUND)
+                Error = ERROR_SUCCESS;
+        }
+        else
+        {
+            Error = RegCreateKeyExW(hInstance, Path, 0, NULL, REG_OPTION_NON_VOLATILE,
+                                    KEY_SET_VALUE, NULL, &hProperty, NULL);
+            if (Error == ERROR_SUCCESS)
+            {
+                if (Property->Type == DEVPROP_TYPE_NULL)
+                    Error = RegDeleteValueW(hProperty, NULL);
+                else
+                    Error = RegSetValueExW(hProperty, NULL, 0, 0xffff0000 | Property->Type,
+                                           Property->Buffer, Property->BufferSize);
+                RegCloseKey(hProperty);
+            }
+        }
+
+        if (Error != ERROR_SUCCESS)
+            break;
+
+        if (Property->Pid == DEVPKEY_Device_ClassGuid.pid &&
+            IsEqualGUID(&Property->Fmtid, &DEVPKEY_Device_ClassGuid.fmtid))
+        {
+            WCHAR ClassGuid[39];
+            swprintf(ClassGuid, ARRAYSIZE(ClassGuid), L"{%08X-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X}",
+                     ((GUID *)Property->Buffer)->Data1, ((GUID *)Property->Buffer)->Data2,
+                     ((GUID *)Property->Buffer)->Data3, ((GUID *)Property->Buffer)->Data4[0],
+                     ((GUID *)Property->Buffer)->Data4[1], ((GUID *)Property->Buffer)->Data4[2],
+                     ((GUID *)Property->Buffer)->Data4[3], ((GUID *)Property->Buffer)->Data4[4],
+                     ((GUID *)Property->Buffer)->Data4[5], ((GUID *)Property->Buffer)->Data4[6],
+                     ((GUID *)Property->Buffer)->Data4[7]);
+            Error = RegSetValueExW(hInstance, L"ClassGUID", 0, REG_SZ,
+                                   (PBYTE)ClassGuid, sizeof(ClassGuid));
+            if (Error != ERROR_SUCCESS)
+                break;
+        }
+    }
+
+    RegCloseKey(hInstance);
+    return Error;
+}
+
+static
 VOID
 ReleaseSwDevice(
     _In_ PSW_DEVICE_ENTRY Device)
@@ -262,12 +336,15 @@ PNP_SwDeviceCreate(
     DWORD ulCapabilityFlags,
     LPWSTR pszDeviceDescription,
     LPWSTR pszDeviceLocation,
+    DWORD ulPropertyCount,
+    PNPSW_DEVICE_PROPERTY *pProperties,
     WCHAR szDeviceInstanceId[PNPSW_MAX_DEVICE_ID_LEN],
     PPNP_SWDEVICE_HANDLE phSwDevice)
 {
     WCHAR DeviceId[MAX_DEVICE_ID_LEN];
     PSW_DEVICE_ENTRY Device, New;
     DWORD HardwareLength, CompatibleLength;
+    DWORD i;
     LONG Error;
     NTSTATUS Status;
     HRESULT hr = S_OK;
@@ -290,6 +367,28 @@ PNP_SwDeviceCreate(
         HardwareLength <= 1 && CompatibleLength <= 1)
     {
         return E_INVALIDARG;
+    }
+    if ((ulPropertyCount != 0) != (pProperties != NULL))
+        return E_INVALIDARG;
+    for (i = 0; i < ulPropertyCount; i++)
+    {
+        PNPSW_DEVICE_PROPERTY *Property = &pProperties[i];
+
+        if (Property->Store != DEVPROP_STORE_SYSTEM || Property->LocaleName ||
+            (Property->BufferSize && !Property->Buffer) || Property->BufferSize > 64 * 1024 ||
+            ((Property->Type == DEVPROP_TYPE_EMPTY || Property->Type == DEVPROP_TYPE_NULL) &&
+             Property->BufferSize) ||
+            (Property->Type != DEVPROP_TYPE_EMPTY && Property->Type != DEVPROP_TYPE_NULL &&
+             !Property->BufferSize))
+        {
+            return E_INVALIDARG;
+        }
+        if (Property->Pid == DEVPKEY_Device_ClassGuid.pid &&
+            IsEqualGUID(&Property->Fmtid, &DEVPKEY_Device_ClassGuid.fmtid) &&
+            (Property->Type != DEVPROP_TYPE_GUID || Property->BufferSize != sizeof(GUID)))
+        {
+            return E_INVALIDARG;
+        }
     }
 
     /* TODO: software devices below a parent other than the root device */
@@ -317,9 +416,17 @@ PNP_SwDeviceCreate(
         }
         else
         {
-            Device->Open = TRUE;
-            wcscpy(szDeviceInstanceId, Device->DeviceId);
-            *phSwDevice = (PNP_SWDEVICE_HANDLE)Device;
+            Error = WriteDeviceProperties(DeviceId, ulPropertyCount, pProperties);
+            if (Error == ERROR_SUCCESS)
+            {
+                Device->Open = TRUE;
+                wcscpy(szDeviceInstanceId, Device->DeviceId);
+                *phSwDevice = (PNP_SWDEVICE_HANDLE)Device;
+            }
+            else
+            {
+                hr = HRESULT_FROM_WIN32(Error);
+            }
         }
         ReleaseSRWLockExclusive(&SwDeviceLock);
         HeapFree(GetProcessHeap(), 0, New);
@@ -332,6 +439,8 @@ PNP_SwDeviceCreate(
                                 ulCapabilityFlags,
                                 pszDeviceDescription,
                                 pszDeviceLocation);
+    if (Error == ERROR_SUCCESS)
+        Error = WriteDeviceProperties(DeviceId, ulPropertyCount, pProperties);
     if (Error == ERROR_SUCCESS)
         Error = SetDeviceReported(DeviceId, TRUE);
     if (Error != ERROR_SUCCESS)

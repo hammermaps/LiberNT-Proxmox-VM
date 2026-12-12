@@ -118,6 +118,14 @@ typedef struct DECLSPEC_ALIGN(8) _WG_IOCTL_LOG_ENTRY
 
 typedef struct _WG_DEVICE WG_DEVICE;
 
+_IRQL_requires_(PASSIVE_LEVEL)
+VOID
+IoctlActivate(_Inout_ WG_DEVICE *Wg);
+
+_IRQL_requires_(PASSIVE_LEVEL)
+VOID
+IoctlDeactivate(_Inout_ WG_DEVICE *Wg);
+
 _IRQL_requires_max_(APC_LEVEL)
 VOID
 IoctlDriverEntry(_In_ DRIVER_OBJECT *DriverObject);

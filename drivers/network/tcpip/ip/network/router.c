@@ -499,8 +499,8 @@ PNEIGHBOR_CACHE_ENTRY RouteGetMulticastRouteOnInterface(PIP_ADDRESS Destination,
     ASSERT(Destination->Type == IP_ADDRESS_V4);
     ASSERT((Address & 0xf0000000) == 0xe0000000);
     Neighbor = NBLocateNeighbor(Destination, Interface);
-    if (!Neighbor && (Interface->AddressLength == sizeof(LinkAddress) || Interface == Loopback))
-        Neighbor = NBAddNeighbor(Interface, Destination, Interface == Loopback ? NULL : LinkAddress,
+    if (!Neighbor && (Interface->AddressLength == sizeof(LinkAddress) || Interface->RawIp || Interface == Loopback))
+        Neighbor = NBAddNeighbor(Interface, Destination, Interface->AddressLength ? LinkAddress : NULL,
                                  Interface->AddressLength, NUD_PERMANENT, 0);
     return Neighbor;
 }

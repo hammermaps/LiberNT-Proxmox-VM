@@ -14,6 +14,7 @@
 #include "netioapi.h"
 #include "iptypes.h"
 #include "netiodef.h"
+#include "ntddndis.h"
 #include "wine/nsi.h"
 #include "wine/debug.h"
 
@@ -68,11 +69,6 @@ static UINT interface_type(UINT index)
     return type;
 }
 
-static NET_LUID interface_luid(UINT index)
-{
-    return make_luid(index, interface_type(index));
-}
-
 static GUID interface_guid(UINT index, const char *name)
 {
     unsigned int data1, data2, data3, data4[8];
@@ -123,6 +119,39 @@ static void guid_text(const GUID *guid, WCHAR *text, size_t count)
                guid->Data3, guid->Data4[0], guid->Data4[1], guid->Data4[2], guid->Data4[3], guid->Data4[4],
                guid->Data4[5], guid->Data4[6], guid->Data4[7]);
     text[count - 1] = 0;
+}
+
+static NET_LUID interface_luid_from_row(const MIB_IFROW *row, const GUID *guid)
+{
+    WCHAR id[40], path[MAX_PATH];
+    DWORD index, media, size;
+
+    if (row->dwType != MIB_IF_TYPE_LOOPBACK && !row->dwPhysAddrLen)
+    {
+        guid_text(guid, id, ARRAY_SIZE(id));
+        swprintf(path, ARRAY_SIZE(path), L"SYSTEM\\CurrentControlSet\\Control\\NetworkSetup2\\Interfaces\\%s\\Kernel", id);
+        size = sizeof(media);
+        if (!RegGetValueW(HKEY_LOCAL_MACHINE, path, L"MediaType", RRF_RT_REG_DWORD, NULL, &media, &size) &&
+            media == NdisMediumIP)
+        {
+            size = sizeof(index);
+            if (!RegGetValueW(HKEY_LOCAL_MACHINE, path, L"NetLuidIndex", RRF_RT_REG_DWORD, NULL, &index, &size) &&
+                index && index <= 0xffffff)
+                return make_luid(index, row->dwType);
+        }
+    }
+    return make_luid(row->dwIndex, row->dwType);
+}
+
+static NET_LUID interface_luid(UINT index)
+{
+    MIB_IFROW row = {0};
+    GUID guid;
+
+    if (getInterfaceEntryByIndex(index, &row)) return make_luid(0, 0);
+    row.bDescr[MAXLEN_IFDESCR - 1] = 0;
+    guid = interface_guid(index, (const char *)row.bDescr);
+    return interface_luid_from_row(&row, &guid);
 }
 
 static BOOL interface_alias(const GUID *guid, WCHAR *alias, DWORD size)
@@ -229,7 +258,7 @@ static BOOL fill_ndis_entry(UINT index, NET_LUID *key, struct nsi_ndis_ifinfo_rw
         has_alias = interface_alias(&guid, alias, sizeof(alias));
         has_driver = interface_description(&guid, driver, sizeof(driver));
     }
-    if (key) *key = make_luid(index, type);
+    if (key) *key = found ? interface_luid_from_row(&row, &guid) : make_luid(index, type);
     if (rw)
     {
         memset(rw, 0, sizeof(*rw));
@@ -307,8 +336,28 @@ static DWORD get_ndis(struct nsi_get_all_parameters_ex *params)
     struct nsi_ndis_ifinfo_dynamic dynamic;
     struct nsi_ndis_ifinfo_static stat;
     NET_LUID key;
+    UINT index = luid->Info.NetLuidIndex;
 
-    if (!fill_ndis_entry(luid->Info.NetLuidIndex, &key, &rw, &dynamic, &stat) || key.Value != luid->Value)
+    if (!luid->Value) return ERROR_FILE_NOT_FOUND;
+    if (interface_luid(index).Value != luid->Value)
+    {
+        InterfaceIndexTable *indexes = getInterfaceIndexTable();
+        UINT i;
+
+        if (!indexes) return ERROR_FILE_NOT_FOUND;
+        index = 0;
+        for (i = 0; i < indexes->numIndexes; i++)
+        {
+            if (interface_luid(indexes->indexes[i]).Value == luid->Value)
+            {
+                index = indexes->indexes[i];
+                break;
+            }
+        }
+        free(indexes);
+        if (!index) return ERROR_FILE_NOT_FOUND;
+    }
+    if (!fill_ndis_entry(index, &key, &rw, &dynamic, &stat) || key.Value != luid->Value)
         return ERROR_FILE_NOT_FOUND;
     if (params->rw_size) memcpy(params->rw_data, &rw, sizeof(rw));
     if (params->dynamic_size) memcpy(params->dynamic_data, &dynamic, sizeof(dynamic));
@@ -1713,12 +1762,9 @@ DWORD nsi_reactos_get_parameter(struct nsi_get_parameter_ex *params)
     if (module_equal(params->module, &NPI_MS_NDIS_MODULEID) && params->table == NSI_NDIS_INDEX_LUID_TABLE)
     {
         UINT index = *(const UINT *)params->key;
-        NET_LUID luid;
-        MIB_IFROW row;
+        NET_LUID luid = interface_luid(index);
 
-        memset(&row, 0, sizeof(row));
-        if (getInterfaceEntryByIndex(index, &row)) return ERROR_FILE_NOT_FOUND;
-        luid = make_luid(index, row.dwType);
+        if (!luid.Value) return ERROR_FILE_NOT_FOUND;
         memcpy(params->data, (BYTE *)&luid + params->data_offset, params->data_size);
         return ERROR_SUCCESS;
     }

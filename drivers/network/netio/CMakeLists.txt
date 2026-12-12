@@ -28,7 +28,7 @@ list(APPEND SOURCE
     ${CMAKE_CURRENT_BINARY_DIR}/netio.def)
 
 add_library(netio MODULE ${SOURCE})
-target_link_libraries(netio wdmsec ${PSEH_LIB})
+target_link_libraries(netio wdmsec uuid ${PSEH_LIB})
 target_compile_definitions(netio PRIVATE NDIS620)
 set_module_type(netio kernelmodedriver)
 add_importlibs(netio ndis ntoskrnl hal)

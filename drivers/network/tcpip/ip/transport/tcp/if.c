@@ -23,31 +23,22 @@ TCPLinkOutputComplete(
 
 static
 err_t
-TCPLinkOutput(struct netif *netif, struct pbuf *p)
+TCPSendIp6(struct netif *netif, struct pbuf *p, u16_t Offset, PVOID LinkAddress)
 {
     PIP_INTERFACE IF = netif->state;
-    struct eth_hdr Header;
     PNDIS_PACKET NdisPacket;
     NDIS_STATUS NdisStatus;
     PCHAR Data;
     UINT Size;
-    u16_t Length;
+    u16_t Length = p->tot_len - Offset;
 
-    if (p->tot_len <= SIZEOF_ETH_HDR)
-        return ERR_ARG;
-
-    if (pbuf_copy_partial(p, &Header, SIZEOF_ETH_HDR, 0) != SIZEOF_ETH_HDR ||
-        Header.type != PP_HTONS(ETHTYPE_IPV6))
-        return ERR_ARG;
-
-    Length = p->tot_len - SIZEOF_ETH_HDR;
-
+    ASSERT(p->tot_len > Offset);
     NdisStatus = AllocatePacketWithBuffer(&NdisPacket, NULL, Length);
     if (NdisStatus != NDIS_STATUS_SUCCESS)
         return ERR_MEM;
 
     GetDataPtr(NdisPacket, 0, &Data, &Size);
-    if (pbuf_copy_partial(p, Data, Length, SIZEOF_ETH_HDR) != Length)
+    if (pbuf_copy_partial(p, Data, Length, Offset) != Length)
     {
         FreeNdisPacket(NdisPacket);
         return ERR_BUF;
@@ -55,9 +46,23 @@ TCPLinkOutput(struct netif *netif, struct pbuf *p)
 
     PC(NdisPacket)->DLComplete = TCPLinkOutputComplete;
 
-    (*IF->Transmit)(IF->Context, NdisPacket, 0, Header.dest.addr, LAN_PROTO_IPv6);
+    (*IF->Transmit)(IF->Context, NdisPacket, 0, LinkAddress, LAN_PROTO_IPv6);
 
     return ERR_OK;
+}
+
+static
+err_t
+TCPLinkOutput(struct netif *netif, struct pbuf *p)
+{
+    struct eth_hdr Header;
+
+    if (p->tot_len <= SIZEOF_ETH_HDR ||
+        pbuf_copy_partial(p, &Header, SIZEOF_ETH_HDR, 0) != SIZEOF_ETH_HDR ||
+        Header.type != PP_HTONS(ETHTYPE_IPV6))
+        return ERR_ARG;
+
+    return TCPSendIp6(netif, p, SIZEOF_ETH_HDR, Header.dest.addr);
 }
 
 static
@@ -88,6 +93,18 @@ TCPEthIp6Output(struct netif *netif, struct pbuf *p, const ip6_addr_t *dest)
     if (ip6_addr_ismulticast(dest))
         LibIP6NoteMulticastDestination(netif, dest);
     return ethip6_output(netif, p, dest);
+}
+
+static
+err_t
+TCPRawIp6Output(struct netif *netif, struct pbuf *p, const ip6_addr_t *dest)
+{
+    if (p->tot_len < sizeof(IPv6_HEADER))
+        return ERR_ARG;
+
+    if (ip6_addr_ismulticast(dest))
+        LibIP6NoteMulticastDestination(netif, dest);
+    return TCPSendIp6(netif, p, 0, NULL);
 }
 
 static
@@ -213,6 +230,10 @@ TCPInterfaceInit(struct netif *netif)
         netif->mld_mac_filter = TCPMldMacFilter;
         netif->flags |= NETIF_FLAG_MLD6;
     }
+    else if (IF->RawIp)
+    {
+        netif->output_ip6 = TCPRawIp6Output;
+    }
     else
     {
         netif->output_ip6 = TCPLoopbackOutput6;
@@ -262,7 +283,7 @@ TCPRegisterInterface(PIP_INTERFACE IF)
         LibIP6CreateLinkLocal(Netif);
         netif_set_ip6_autoconfig_enabled(Netif, 1);
     }
-    else
+    else if (!IF->RawIp)
     {
         ip6_addr_t LoopbackAddress;
         s8_t Index;

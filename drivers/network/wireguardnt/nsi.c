@@ -195,14 +195,25 @@ Attach(VOID)
 {
     NTSTATUS Status =
         NotifyIpInterfaceChange(AF_UNSPEC, IpInterfaceChangeNotification, NULL, FALSE, &IpInterfaceNotifier);
-    if (!NT_SUCCESS(Status))
+    if (Status == STATUS_NOT_SUPPORTED)
+        IpInterfaceNotifier = NULL;
+    else if (!NT_SUCCESS(Status))
+    {
         return Status;
+    }
 
     UNICODE_STRING NsiName = RTL_CONSTANT_STRING(L"\\Device\\Nsi");
     PFILE_OBJECT NsiFileObject;
     Status = IoGetDeviceObjectPointer(&NsiName, FILE_READ_ATTRIBUTES, &NsiFileObject, &NsiDevice);
     if (!NT_SUCCESS(Status))
+    {
+        if (Status == STATUS_OBJECT_NAME_NOT_FOUND || Status == STATUS_NOT_SUPPORTED)
+        {
+            NsiDevice = NULL;
+            return STATUS_SUCCESS;
+        }
         goto cleanupIpInterfaceNotifier;
+    }
 
     Status = IoCreateDevice(DriverObj, 0, NULL, NsiDevice->DeviceType, 0, FALSE, &FilterDevice);
     if (!NT_SUCCESS(Status))
@@ -233,20 +244,35 @@ cleanupRundown:
 cleanupFileObject:
     ObDereferenceObject(NsiFileObject);
 cleanupIpInterfaceNotifier:
-    CancelMibChangeNotify2(IpInterfaceNotifier);
+    if (IpInterfaceNotifier)
+        CancelMibChangeNotify2(IpInterfaceNotifier);
     return Status;
 }
 
 static VOID
 Detach(VOID)
 {
-    CancelMibChangeNotify2(IpInterfaceNotifier);
+    if (!NsiDevice)
+    {
+        if (IpInterfaceNotifier)
+        {
+            CancelMibChangeNotify2(IpInterfaceNotifier);
+            IpInterfaceNotifier = NULL;
+        }
+        return;
+    }
+    if (IpInterfaceNotifier)
+    {
+        CancelMibChangeNotify2(IpInterfaceNotifier);
+        IpInterfaceNotifier = NULL;
+    }
     IoDetachDevice(NsiDevice);
     ExWaitForRundownProtectionRelease(&FilterRundown);
     DEVICE_OBJECT *FilterDeviceToDelete = FilterDevice;
     WritePointerNoFence(&FilterDevice, NULL);
     IoDeleteDevice(FilterDeviceToDelete);
     ObDereferenceObject(NsiDevice);
+    NsiDevice = NULL;
 }
 
 #ifdef ALLOC_PRAGMA

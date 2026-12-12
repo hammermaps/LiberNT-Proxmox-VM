@@ -85,6 +85,11 @@ TDI_STATUS InfoTdiQueryGetInterfaceMIB(TDIEntityID ID,
     /* viz: tcpip keeps those indices */
     OutData->if_type = Interface ==
         Loopback ? MIB_IF_TYPE_LOOPBACK : MIB_IF_TYPE_OTHER;
+    if (Interface->RawIp)
+    {
+        ASSERT(IF && IF->Media == NdisMediumIP);
+        OutData->if_type = IF->IfType;
+    }
     OutData->if_mtu = Interface->MTU;
     TI_DbgPrint(DEBUG_INFO,
 		("Getting interface speed\n"));

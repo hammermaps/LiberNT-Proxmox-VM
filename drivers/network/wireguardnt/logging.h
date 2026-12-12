@@ -103,7 +103,7 @@ NTSTATUS
 LogRingRead(
     _Inout_ LOG_RING *Log,
     _Out_ WG_IOCTL_LOG_ENTRY *Entry,
-    _In_ BOOLEAN *WhileFalse);
+    _In_ KEVENT *Removal);
 
 _IRQL_requires_max_(DISPATCH_LEVEL)
 BOOLEAN

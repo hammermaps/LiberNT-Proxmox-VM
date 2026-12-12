@@ -60,11 +60,12 @@ out:
 
 _Use_decl_annotations_
 NTSTATUS
-LogRingRead(LOG_RING *Log, WG_IOCTL_LOG_ENTRY *Entry, BOOLEAN *WhileFalse)
+LogRingRead(LOG_RING *Log, WG_IOCTL_LOG_ENTRY *Entry, KEVENT *Removal)
 {
+    PVOID Events[] = {Removal, &Log->NewEntry};
     NTSTATUS Status;
 
-    while (!ReadBooleanNoFence(WhileFalse))
+    while (!KeReadStateEvent(Removal))
     {
         USHORT Index;
         for (LONG OldFal = ReadNoFence(&Log->FirstAndLength);;)
@@ -85,8 +86,9 @@ LogRingRead(LOG_RING *Log, WG_IOCTL_LOG_ENTRY *Entry, BOOLEAN *WhileFalse)
         return STATUS_SUCCESS;
 
     wait:
-        Status = KeWaitForSingleObject(&Log->NewEntry, UserRequest, UserMode, TRUE, NULL);
-        if (Status != STATUS_SUCCESS) /* Intentionally not using NT_SUCCESS */
+        Status = KeWaitForMultipleObjects(RTL_NUMBER_OF(Events), Events, WaitAny, UserRequest, UserMode, TRUE,
+                                          NULL, NULL);
+        if (Status != STATUS_WAIT_1)
             break;
     }
     return STATUS_CANCELLED;

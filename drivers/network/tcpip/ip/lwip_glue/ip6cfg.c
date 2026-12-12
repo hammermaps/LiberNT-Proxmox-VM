@@ -401,7 +401,11 @@ LibIP6ReachableTime(struct netif *Netif, u32_t Default)
 u16_t
 LibIP6DadTransmits(struct netif *Netif, u16_t Default)
 {
+    PIP_INTERFACE Interface = Netif ? Netif->state : NULL;
     PLIB_IP6_RA_INFO Info = Netif ? LibIP6FindRaInfo(Netif, FALSE) : NULL;
+
+    if (Interface && Interface->RawIp)
+        return 0;
 
     return (Info && Info->ManualDad) ? (u16_t)min(Info->DadTransmits, 0xFFFF) : Default;
 }

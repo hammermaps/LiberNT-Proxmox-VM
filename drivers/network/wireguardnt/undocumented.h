@@ -15,10 +15,6 @@ NTSYSAPI
 BOOLEAN __cdecl
 SystemPrng(_Out_writes_bytes_all_(Len) PVOID RandomData, _In_ SIZE_T Len);
 
-NTSYSAPI
-PVOID NTAPI
-NdisWdfGetAdapterContextFromAdapterHandle(_In_ PVOID DeviceExtension);
-
 #define IOCTL_NSI_SET_ALL_PARAMETERS CTL_CODE(0x12, 4, METHOD_NEITHER, 0)
 
 typedef enum _NL_OBJECT_TYPE

@@ -709,7 +709,7 @@ NTSTATUS IPAddInterfaceAddress(PIP_INTERFACE Interface, IPv4_RAW_ADDRESS Address
     Nte->Interface = Interface;
     Nte->Context = Address;
     KeQuerySystemTime(&Nte->Created);
-    if (Interface != Loopback && Interface->DadTransmits)
+    if (Interface != Loopback && !Interface->RawIp && Interface->DadTransmits)
     {
         Nte->DadState = IpDadStateTentative;
         Nte->DadActive = TRUE;

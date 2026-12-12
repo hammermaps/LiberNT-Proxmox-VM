@@ -195,6 +195,7 @@ DnsIntCacheGetEntryByName(
     LPCWSTR Name,
     WORD wType,
     DWORD dwFlags,
+    BOOL HostsOnly,
     PDNS_RECORDW *Record)
 {
     DNS_STATUS Status = DNS_INFO_NO_RECORDS;
@@ -208,7 +209,7 @@ DnsIntCacheGetEntryByName(
     DnsCacheLock();
 
     CacheEntry = DnsIntCacheFindEntry(Name, wType);
-    if (CacheEntry)
+    if (CacheEntry && (!HostsOnly || CacheEntry->bHostsFileEntry))
     {
         *Record = DnsRecordSetCopyEx(CacheEntry->Record, DnsCharSetUnicode, DnsCharSetUnicode);
         Status = *Record ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;

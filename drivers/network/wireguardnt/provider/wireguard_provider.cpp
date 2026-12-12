@@ -15,12 +15,14 @@ extern "C"
 }
 #include <strsafe.h>
 #include <libernt/vpnmanager.h>
+#include <libernt/vpndns.h>
 #include <wireguard.h>
 #include "dns_settings.h"
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 typedef WIREGUARD_ADAPTER_HANDLE(WINAPI *WG_CREATE_ADAPTER)(LPCWSTR, LPCWSTR, const GUID *);
@@ -60,6 +62,7 @@ struct WgConfiguration
 struct WgTunnel
 {
     GUID Id;
+    GUID InterfaceId;
     NET_LUID Luid;
     WIREGUARD_ADAPTER_HANDLE Adapter;
     std::vector<MIB_UNICASTIPADDRESS_ROW> Addresses;
@@ -67,6 +70,8 @@ struct WgTunnel
     PWSTR OriginalDnsServers[2];
     BOOL OriginalDnsPresent[2];
     bool HasOriginalDnsSettings;
+    bool DnsPolicyPublished;
+    LIBERNT_VPN_DNS_INTERFACE DnsPolicy;
 };
 
 static HMODULE ApiModule;
@@ -216,8 +221,17 @@ ParseEndpoint(const std::string &Text, SOCKADDR_INET *Endpoint)
     Hints.ai_family = AF_UNSPEC;
     Hints.ai_socktype = SOCK_DGRAM;
     Hints.ai_protocol = IPPROTO_UDP;
+    Hints.ai_flags = AI_NUMERICHOST;
     if (GetAddrInfoW(WideHost, WidePort, &Hints, &Results) != 0 || !Results)
-        return false;
+    {
+        if (DnsIntResolveVpnEndpoint(WideHost, Endpoint) != ERROR_SUCCESS)
+            return false;
+        if (Endpoint->si_family == AF_INET)
+            Endpoint->Ipv4.sin_port = htons((USHORT)PortNumber);
+        else
+            Endpoint->Ipv6.sin6_port = htons((USHORT)PortNumber);
+        return true;
+    }
     ZeroMemory(Endpoint, sizeof(*Endpoint));
     if (Results->ai_family == AF_INET && Results->ai_addrlen >= sizeof(SOCKADDR_IN))
     {
@@ -327,7 +341,8 @@ ParseConfiguration(const BYTE *Data, ULONG Bytes, WgConfiguration *Configuration
                     const std::string::size_type Comma = Value.find(',', Pos);
                     const std::string Server = Trim(Value.substr(Pos, Comma == std::string::npos ? Comma : Comma - Pos));
                     WIREGUARD_ALLOWED_IP Check;
-                    if (Server.empty() || !ParseIpPrefix(Server, &Check, NULL) || Server.find('/') != std::string::npos)
+                    if (Configuration->DnsServers.size() >= LIBERNT_VPN_DNS_MAX_SERVERS ||
+                        Server.empty() || !ParseIpPrefix(Server, &Check, NULL) || Server.find('/') != std::string::npos)
                         return false;
                     Configuration->DnsServers.push_back(Server);
                     Pos = Comma == std::string::npos ? Value.size() + 1 : Comma + 1;
@@ -514,7 +529,7 @@ CaptureTunnelDns(WgTunnel *Tunnel)
 
     ZeroMemory(Tunnel->OriginalDnsServers, sizeof(Tunnel->OriginalDnsServers));
     ZeroMemory(Tunnel->OriginalDnsPresent, sizeof(Tunnel->OriginalDnsPresent));
-    if (FormatTunnelInterfaceGuid(&Tunnel->Id, GuidText, ARRAYSIZE(GuidText)) != ERROR_SUCCESS)
+    if (FormatTunnelInterfaceGuid(&Tunnel->InterfaceId, GuidText, ARRAYSIZE(GuidText)) != ERROR_SUCCESS)
         return ERROR_INSUFFICIENT_BUFFER;
     for (ULONG Family = 0; Family < ARRAYSIZE(RegistryRoots); Family++)
     {
@@ -598,7 +613,7 @@ RestoreTunnelDns(WgTunnel *Tunnel)
         Settings.Version = DNS_INTERFACE_SETTINGS_VERSION1;
         Settings.Flags = DNS_SETTING_NAMESERVER | (Family ? DNS_SETTING_IPV6 : 0);
         Settings.NameServer = Tunnel->OriginalDnsPresent[Family] ? Tunnel->OriginalDnsServers[Family] : EmptyServers;
-        Status = pSetInterfaceDnsSettings(Tunnel->Id, &Settings);
+        Status = pSetInterfaceDnsSettings(Tunnel->InterfaceId, &Settings);
         if (Status != NO_ERROR)
             return Status;
     }
@@ -614,6 +629,46 @@ RestoreTunnelDns(WgTunnel *Tunnel)
     }
     Tunnel->HasOriginalDnsSettings = false;
     return ERROR_SUCCESS;
+}
+
+static DWORD
+PublishTunnelDnsPolicy(const WgTunnel *Add, const WgTunnel *Remove)
+{
+    const SIZE_T Capacity = Tunnels.size() + (Add != NULL);
+    PLIBERNT_VPN_DNS_INTERFACE Interfaces;
+    ULONG Count = 0;
+    HKEY Key;
+    DWORD Error;
+
+    if (Capacity > LIBERNT_VPN_DNS_MAX_INTERFACES)
+        return ERROR_TOO_MANY_NAMES;
+    Interfaces = (PLIBERNT_VPN_DNS_INTERFACE)HeapAlloc(GetProcessHeap(), 0, Capacity * sizeof(*Interfaces));
+    if (!Interfaces)
+        return ERROR_NOT_ENOUGH_MEMORY;
+    for (const WgTunnel &Tunnel : Tunnels)
+    {
+        if (&Tunnel != Remove && Tunnel.DnsPolicyPublished)
+            Interfaces[Count++] = Tunnel.DnsPolicy;
+    }
+    if (Add)
+        Interfaces[Count++] = Add->DnsPolicy;
+
+    Error = RegOpenKeyExW(HKEY_LOCAL_MACHINE, LIBERNT_VPN_DNS_KEY, 0, KEY_SET_VALUE, &Key);
+    if (Error == ERROR_SUCCESS)
+    {
+        if (Count)
+            Error = RegSetValueExW(Key, LIBERNT_VPN_DNS_VALUE, 0, REG_BINARY,
+                                   (const BYTE *)Interfaces, Count * sizeof(*Interfaces));
+        else
+        {
+            Error = RegDeleteValueW(Key, LIBERNT_VPN_DNS_VALUE);
+            if (Error == ERROR_FILE_NOT_FOUND)
+                Error = ERROR_SUCCESS;
+        }
+        RegCloseKey(Key);
+    }
+    HeapFree(GetProcessHeap(), 0, Interfaces);
+    return Error;
 }
 
 static DWORD
@@ -634,10 +689,17 @@ RollbackTunnel(WgTunnel *Tunnel)
     if (Tunnel->Adapter)
         CloseAdapter(Tunnel->Adapter);
     Tunnel->Adapter = NULL;
-    SecureZeroMemory(&Tunnel->Id, sizeof(Tunnel->Id));
-    SecureZeroMemory(&Tunnel->Luid, sizeof(Tunnel->Luid));
     Tunnel->Routes.clear();
     Tunnel->Addresses.clear();
+    if (Tunnel->DnsPolicyPublished)
+    {
+        DWORD Error = PublishTunnelDnsPolicy(NULL, Tunnel);
+        if (Error != ERROR_SUCCESS)
+            return Error;
+        Tunnel->DnsPolicyPublished = false;
+    }
+    SecureZeroMemory(&Tunnel->Id, sizeof(Tunnel->Id));
+    SecureZeroMemory(&Tunnel->Luid, sizeof(Tunnel->Luid));
     return ERROR_SUCCESS;
 }
 
@@ -725,11 +787,14 @@ ProviderConnect(const LIBERNT_VPN_PROFILE *Profile, const BYTE *Data, ULONG Byte
     Tunnel = WgTunnel();
     if (!Profile || Profile->Size != sizeof(*Profile) || !Data || !Bytes)
         return ERROR_INVALID_PARAMETER;
+    if (Tunnels.size() == LIBERNT_VPN_DNS_MAX_INTERFACES)
+        return ERROR_TOO_MANY_NAMES;
     for (const WgTunnel &Existing : Tunnels)
     {
         if (IsEqualGUID(Existing.Id, Profile->Id))
             return ERROR_ALREADY_EXISTS;
     }
+    Tunnels.reserve(Tunnels.size() + 1);
     if (!ParseConfiguration(Data, Bytes, &Configuration))
         goto Exit;
     if (!Configuration.DnsServers.empty() && !pSetInterfaceDnsSettings)
@@ -789,9 +854,28 @@ ProviderConnect(const LIBERNT_VPN_PROFILE *Profile, const BYTE *Data, ULONG Byte
         goto Exit;
     }
     GetAdapterLuid(Tunnel.Adapter, &Tunnel.Luid);
-    if (!Configuration.DnsServers.empty() && (Error = CaptureTunnelDns(&Tunnel)) != ERROR_SUCCESS)
+    Tunnel.DnsPolicy.Luid = Tunnel.Luid.Value;
+    if (!Tunnel.DnsPolicy.Luid)
     {
+        Error = ERROR_NOT_FOUND;
         goto Rollback;
+    }
+    if (!Configuration.DnsServers.empty())
+    {
+        Error = ConvertInterfaceLuidToGuid(&Tunnel.Luid, &Tunnel.InterfaceId);
+        if (Error != ERROR_SUCCESS || (Error = CaptureTunnelDns(&Tunnel)) != ERROR_SUCCESS)
+            goto Rollback;
+        for (const std::string &Server : Configuration.DnsServers)
+        {
+            WgAddress Address;
+
+            if (!ParseIpPrefix(Server, NULL, &Address))
+            {
+                Error = ERROR_INVALID_DATA;
+                goto Rollback;
+            }
+            Tunnel.DnsPolicy.Servers[Tunnel.DnsPolicy.ServerCount++] = Address.Address;
+        }
     }
     for (const WgPeer &Peer : Configuration.Peers)
     {
@@ -842,12 +926,16 @@ ProviderConnect(const LIBERNT_VPN_PROFILE *Profile, const BYTE *Data, ULONG Byte
             }
         }
     }
-    if (!Configuration.DnsServers.empty() && !SetTunnelDns(&Profile->Id, Configuration.DnsServers, FALSE))
+    if (!Configuration.DnsServers.empty() && !SetTunnelDns(&Tunnel.InterfaceId, Configuration.DnsServers, FALSE))
     {
         Error = GetLastError() ? GetLastError() : ERROR_CALL_NOT_IMPLEMENTED;
         goto Rollback;
     }
-    Tunnels.push_back(Tunnel);
+    Error = PublishTunnelDnsPolicy(&Tunnel, NULL);
+    if (Error != ERROR_SUCCESS)
+        goto Rollback;
+    Tunnel.DnsPolicyPublished = true;
+    Tunnels.push_back(std::move(Tunnel));
     Tunnel.Adapter = NULL;
     Tunnel.Routes.clear();
     Tunnel.Addresses.clear();
@@ -862,7 +950,7 @@ Rollback:
         DWORD RollbackError = RollbackTunnel(&Tunnel);
         if (RollbackError != ERROR_SUCCESS)
         {
-            Tunnels.push_back(Tunnel);
+            Tunnels.push_back(std::move(Tunnel));
             Tunnel.Adapter = NULL;
             ZeroMemory(Tunnel.OriginalDnsServers, sizeof(Tunnel.OriginalDnsServers));
             Error = RollbackError;
