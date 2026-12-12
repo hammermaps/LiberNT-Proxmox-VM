@@ -137,6 +137,8 @@ extern void func_NtOpenThreadToken(void);
 extern void func_NtPowerInformation(void);
 extern void func_NtProtectVirtualMemory(void);
 extern void func_NtOpenMaximumAllowed(void);
+extern void func_ObDosDevicesLuid(void);
+extern void func_ObCreateAccess(void);
 extern void func_ObTraverse(void);
 extern void func_DbgPrintEx(void);
 extern void func_NtOpenFileBackupIntent(void);
@@ -158,6 +160,7 @@ extern void func_NtQuerySection(void);
 extern void func_NtQuerySectionImageNoExecute(void);
 extern void func_NtQuerySecurityAttributesToken(void);
 extern void func_NtQuerySecurityObject(void);
+extern void func_NtSetSecurityObjectOwner(void);
 extern void func_NtSetSecurityObjectStatus(void);
 extern void func_PageFileReadAhead(void);
 extern void func_PipeMailslotSecurity(void);
@@ -472,6 +475,8 @@ const struct test winetest_testlist[] =
     { "NtPowerInformation",             func_NtPowerInformation },
     { "NtProtectVirtualMemory",         func_NtProtectVirtualMemory },
     { "NtOpenMaximumAllowed",           func_NtOpenMaximumAllowed },
+    { "ObDosDevicesLuid",                func_ObDosDevicesLuid },
+    { "ObCreateAccess",                  func_ObCreateAccess },
     { "ObTraverse",                     func_ObTraverse },
     { "DbgPrintEx",                     func_DbgPrintEx },
     { "NtOpenFileBackupIntent",         func_NtOpenFileBackupIntent },
@@ -492,6 +497,7 @@ const struct test winetest_testlist[] =
     { "NtQuerySectionImageNoExecute",   func_NtQuerySectionImageNoExecute },
     { "NtQuerySecurityAttributesToken", func_NtQuerySecurityAttributesToken },
     { "NtQuerySecurityObject",          func_NtQuerySecurityObject },
+    { "NtSetSecurityObjectOwner",       func_NtSetSecurityObjectOwner },
     { "NtSetSecurityObjectStatus",      func_NtSetSecurityObjectStatus },
     { "PageFileReadAhead",              func_PageFileReadAhead },
     { "PipeMailslotSecurity",           func_PipeMailslotSecurity },

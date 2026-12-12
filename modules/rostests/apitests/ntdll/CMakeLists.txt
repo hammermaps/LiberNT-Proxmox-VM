@@ -149,6 +149,8 @@ list(APPEND SOURCE
     NtPowerInformation.c
     NtProtectVirtualMemory.c
     NtOpenMaximumAllowed.c
+    ObDosDevicesLuid.c
+    ObCreateAccess.c
     ObTraverse.c
     NtOpenFileBackupIntent.c
     NtQueryAttributesFile.c
@@ -166,6 +168,7 @@ list(APPEND SOURCE
     NtQuerySectionImageNoExecute.c
     NtQuerySecurityAttributesToken.c
     NtQuerySecurityObject.c
+    NtSetSecurityObjectOwner.c
     NtSetSecurityObjectStatus.c
     PageFileReadAhead.c
     SectionCommitRelease.c
